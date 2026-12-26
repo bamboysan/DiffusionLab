@@ -41,18 +41,19 @@ def get_repo_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def get_state_dir() -> Path:
+def get_state_dir(create: bool = True) -> Path:
     state_dir = get_home_dir() / ".diffusionlab-state"
-    state_dir.mkdir(parents=True, exist_ok=True)
+    if create:
+        state_dir.mkdir(parents=True, exist_ok=True)
     return state_dir
 
 
-def get_state_file() -> Path:
-    return get_state_dir() / "state.json"
+def get_state_file(create: bool = True) -> Path:
+    return get_state_dir(create=create) / "state.json"
 
 
 def load_state() -> dict[str, Any]:
-    path = get_state_file()
+    path = get_state_file(create=False)
     if not path.exists():
         return {}
     try:
@@ -62,10 +63,12 @@ def load_state() -> dict[str, Any]:
 
 
 def save_state(updates: dict[str, Any]) -> dict[str, Any]:
-    path = get_state_file()
+    path = get_state_file(create=True)
     current = load_state()
     current.update(updates)
-    path.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
     try:
         os.chmod(path, 0o600)
     except OSError:

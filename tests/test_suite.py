@@ -31,6 +31,7 @@ from core.downloader import (
 from core.drive import (
     DRIVE_MODEL_FOLDERS,
     SettingsSyncWatcher,
+    _merge_dir_no_overwrite,
     backup_webui_settings,
     refresh_drive_links,
     restore_webui_settings,
@@ -39,11 +40,11 @@ from core.drive import (
 from core.encryption import PreviewEncryptor
 from core.env import build_webui_subprocess_env
 from core.gradio_tunnel import GradioTunnel
-from core.paths import get_colab_secret, get_tokens, resolve_paths
+from core.paths import get_colab_secret, get_tokens, load_state, resolve_paths
 from core.registry import PYTHON_ENVS, SDXL_VAE_URL, WEBUI_ORDER, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
 from core.utils import _walk_files
-from scripts.comfy_deps import compute_deps_fingerprint, parse_requirement_line
+from scripts.comfy_deps import check_comfyui_dependencies, compute_deps_fingerprint, parse_requirement_line
 from scripts.download_models import (
     _normalize_preset_mode,
     execute_batch,
@@ -54,10 +55,11 @@ from scripts.download_models import (
 from scripts.launch import (
     LEGACY_TORCH_LOAD_UIS,
     _build_tunnel_manager,
+    _extract_port_override,
     build_launch_command,
     parse_args as parse_launch_args,
 )
-from scripts.setup import parse_args as parse_setup_args
+from scripts.setup import _is_complete_file, parse_args as parse_setup_args
 
 EMOJI_PATTERN = re.compile(
     "[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF]",
@@ -70,16 +72,17 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertEqual(PROJECT_NAME, "DiffusionLab")
         self.assertEqual(REPO_SLUG, "bamboysan/DiffusionLab")
 
-        # Ensure no stale legacy branding remains (only GitHub owner username 'bamboysan' allowed)
-        for path in [
-            REPO_ROOT / "README.md",
-            REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb",
-            *REPO_ROOT.glob("core/**/*.py"),
-            *REPO_ROOT.glob("scripts/*.py"),
-            *REPO_ROOT.glob("config/**/*.json"),
-        ]:
-            text = path.read_text(encoding="utf-8")
-            cleaned = text.replace("bamboysan", "")
+        # Scan EVERY tracked/workspace file (including .gitignore & LICENSE); only GitHub URL owner 'bamboysan' allowed
+        for path in sorted(REPO_ROOT.rglob("*")):
+            if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+                continue
+            if path == Path(__file__).resolve():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            cleaned = text.replace("bamboysan/DiffusionLab", "")
             self.assertNotIn(
                 "bamboy",
                 cleaned.lower(),
@@ -519,7 +522,14 @@ class ProjectIntegrityTests(unittest.TestCase):
             walked = _walk_files(dest)
             self.assertEqual([p.name for p in walked], ["model.safetensors"])
 
-            with mock.patch("core.downloader.shutil.which", return_value=None), \
+            fake_resp = mock.MagicMock()
+            fake_resp.status_code = 200
+            fake_resp.url = "https://us.aws.cdn.hf.co/xet-bridge-us/signed-model"
+            fake_resp.__enter__.return_value = fake_resp
+            fake_resp.__exit__.return_value = False
+
+            with mock.patch("core.downloader.requests.get", return_value=fake_resp), \
+                 mock.patch("core.downloader.shutil.which", return_value=None), \
                  mock.patch("core.downloader._download_curl", return_value=True) as m_curl:
                 ok = _download_aria2(
                     "https://huggingface.co/org/repo/resolve/main/test.safetensors",
@@ -644,10 +654,243 @@ class ProjectIntegrityTests(unittest.TestCase):
         )
 
     def test_ngrok_and_zrok_require_valid_token(self) -> None:
-        self.assertIsNone(_build_tunnel_manager(7860, "ngrok", ""))
-        self.assertIsNone(_build_tunnel_manager(7860, "zrok", ""))
-        self.assertIsNone(_build_tunnel_manager(7860, "none", ""))
-        self.assertIsNotNone(_build_tunnel_manager(7860, "auto", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"DIFFUSIONLAB_HOME": tmp}, clear=False):
+                self.assertIsNone(_build_tunnel_manager(7860, "ngrok", ""))
+                self.assertIsNone(_build_tunnel_manager(7860, "zrok", ""))
+                self.assertIsNone(_build_tunnel_manager(7860, "none", ""))
+                self.assertIsNotNone(_build_tunnel_manager(7860, "auto", ""))
+
+    def test_port_override_extraction_and_exact_share_strip(self) -> None:
+        self.assertEqual(_extract_port_override("--sage --port 7890 --fast-fp8"), 7890)
+        self.assertEqual(_extract_port_override("--port=8190"), 8190)
+        self.assertIsNone(_extract_port_override("--sage --fast-fp8"))
+
+        cmd = build_launch_command("Forge-Neo", "/tmp/NEO/bin/python3", "--share --share-preview", True, False, 7860)
+        self.assertNotIn(" --share ", f" {cmd} ")
+        self.assertIn("--share-preview", cmd)
+
+    def test_live_tunnel_manager_end_to_end_reconnect_and_shutdown(self) -> None:
+        import socket
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            counter_file = base / "runs.txt"
+            state_file = base / "tunnels.json"
+            mock_tunnel_script = base / "mock_tunnel.py"
+            mock_tunnel_script.write_text(
+                "import sys, time\n"
+                "from pathlib import Path\n"
+                f"cf = Path({str(counter_file)!r})\n"
+                "n = int(cf.read_text()) + 1 if cf.exists() else 1\n"
+                "cf.write_text(str(n))\n"
+                "print(f'ready https://e2e-run-{n}.trycloudflare.com', flush=True)\n"
+                "if n == 1:\n"
+                "    time.sleep(0.2)\n"
+                "    sys.exit(1)\n"
+                "time.sleep(10)\n",
+                encoding="utf-8",
+            )
+
+            # Real local TCP server accepting connections like a live WebUI
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(16)
+            srv.settimeout(0.2)
+            port = srv.getsockname()[1]
+            stop_srv = threading.Event()
+
+            def _accept_loop() -> None:
+                while not stop_srv.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                        conn.close()
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+
+            srv_thread = threading.Thread(target=_accept_loop, daemon=True)
+            srv_thread.start()
+
+            try:
+                mgr = TunnelManager(
+                    port=port,
+                    check_local_port=True,
+                    timeout=10,
+                    log_dir=base / "logs",
+                    state_file=state_file,
+                    auto_restart=True,
+                    max_restarts=3,
+                )
+                mgr.add_tunnel(
+                    command=f'"{sys.executable}" "{mock_tunnel_script}"',
+                    name="Cloudflared",
+                    pattern=r"https://[\w-]+\.trycloudflare\.com",
+                )
+                with mgr:
+                    deadline = time.monotonic() + 8.0
+                    reconnected = False
+                    while time.monotonic() < deadline:
+                        if mgr.active_urls.get("Cloudflared") == "https://e2e-run-2.trycloudflare.com":
+                            reconnected = True
+                            break
+                        time.sleep(0.15)
+                    self.assertTrue(reconnected, msg=f"Did not auto-reconnect; state={mgr.active_urls}")
+                    persisted = json.loads(state_file.read_text(encoding="utf-8"))
+                    self.assertEqual(persisted["Cloudflared"], "https://e2e-run-2.trycloudflare.com")
+                self.assertFalse(mgr._is_running)
+                self.assertEqual(len(mgr.processes), 0)
+            finally:
+                stop_srv.set()
+                srv.close()
+                srv_thread.join(timeout=2)
+
+    def test_load_state_is_read_only_and_creates_no_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"DIFFUSIONLAB_HOME": tmp}, clear=False):
+                self.assertEqual(load_state(), {})
+                self.assertFalse((Path(tmp) / ".diffusionlab-state").exists())
+
+    def test_fooocus_drive_sync_uses_flat_file_symlinks_for_all_categories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            paths = resolve_paths("Fooocus", home=base / "home", repo=REPO_ROOT)
+            paths.ensure_dirs()
+            fake_mydrive = base / "MyDrive"
+            drive_root = fake_mydrive / "DiffusionLab"
+            (drive_root / "checkpoints").mkdir(parents=True, exist_ok=True)
+            (drive_root / "loras").mkdir(parents=True, exist_ok=True)
+            (drive_root / "checkpoints" / "juggernaut.safetensors").write_bytes(b"ckpt")
+            (drive_root / "loras" / "detailer.safetensors").write_bytes(b"lora")
+
+            recorded_links: list[tuple[Path, Path]] = []
+
+            def _fake_symlink(self_path: Path, target: Path, target_is_directory: bool = False) -> None:
+                recorded_links.append((self_path, Path(target)))
+
+            with mock.patch.object(Path, "symlink_to", _fake_symlink):
+                linked = refresh_drive_links(paths, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
+                self.assertGreaterEqual(linked, 2)
+                link_map = dict(recorded_links)
+                self.assertEqual(link_map[paths.ckpt / "juggernaut.safetensors"], drive_root / "checkpoints" / "juggernaut.safetensors")
+                self.assertEqual(link_map[paths.lora / "detailer.safetensors"], drive_root / "loras" / "detailer.safetensors")
+                self.assertNotIn(paths.ckpt / "drive", link_map)
+
+    def test_safe_symlink_dir_merge_preserves_existing_drive_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            local_dir = base / "local_user"
+            drive_dir = base / "drive_user"
+            (local_dir / "default").mkdir(parents=True)
+            (drive_dir / "default").mkdir(parents=True)
+            (drive_dir / "default" / "comfy.settings.json").write_text('{"saved": true}', encoding="utf-8")
+            (local_dir / "default" / "comfy.settings.json").write_text('{"saved": false}', encoding="utf-8")
+            (local_dir / "default" / "new_file.txt").write_text("fresh", encoding="utf-8")
+
+            _merge_dir_no_overwrite(local_dir, drive_dir)
+            self.assertEqual(json.loads((drive_dir / "default" / "comfy.settings.json").read_text(encoding="utf-8"))["saved"], True)
+            self.assertEqual((drive_dir / "default" / "new_file.txt").read_text(encoding="utf-8"), "fresh")
+
+    def test_huggingface_preflight_strips_auth_on_xet_redirect_and_catches_403(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            # Case 1: Redirect to AWS/Xet CDN must strip Authorization header from aria2c
+            ok_resp = mock.MagicMock()
+            ok_resp.status_code = 200
+            ok_resp.url = "https://us.aws.cdn.hf.co/xet-bridge-us/abc/def?sig=123"
+            ok_resp.__enter__.return_value = ok_resp
+            ok_resp.__exit__.return_value = False
+
+            fake_proc = mock.MagicMock()
+            fake_proc.stderr = iter([])
+            fake_proc.wait.return_value = 0
+            fake_proc.returncode = 0
+
+            with mock.patch.dict(os.environ, {"DIFFUSIONLAB_HOME": tmp, "HF_TOKEN": "hf_test_secret"}, clear=False), \
+                 mock.patch("core.downloader.requests.get", return_value=ok_resp), \
+                 mock.patch("core.downloader.shutil.which", return_value="/usr/bin/aria2c"), \
+                 mock.patch("core.downloader.subprocess.Popen", return_value=fake_proc) as m_popen:
+                ok = _download_aria2(
+                    "https://huggingface.co/org/gated-repo/resolve/main/model.safetensors",
+                    dest,
+                    "model.safetensors",
+                )
+                self.assertTrue(ok)
+                called_cmd = m_popen.call_args[0][0]
+                self.assertTrue(any("xet-bridge-us" in arg for arg in called_cmd))
+                self.assertFalse(any("Authorization:" in arg for arg in called_cmd))
+
+            # Case 2: 403 gated error fails cleanly without spawning aria2c
+            denied_resp = mock.MagicMock()
+            denied_resp.status_code = 403
+            denied_resp.url = "https://huggingface.co/org/gated-repo/resolve/main/model.safetensors"
+            denied_resp.__enter__.return_value = denied_resp
+            denied_resp.__exit__.return_value = False
+
+            with mock.patch.dict(os.environ, {"DIFFUSIONLAB_HOME": tmp, "HF_TOKEN": "hf_test_secret"}, clear=False), \
+                 mock.patch("core.downloader.requests.get", return_value=denied_resp), \
+                 mock.patch("core.downloader.subprocess.Popen") as m_popen2:
+                ok2 = _download_aria2(
+                    "https://huggingface.co/org/gated-repo/resolve/main/model.safetensors",
+                    dest,
+                    "model.safetensors",
+                )
+                self.assertFalse(ok2)
+                m_popen2.assert_not_called()
+
+    def test_pinggy_and_ngrok_modern_url_regexes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"DIFFUSIONLAB_HOME": tmp}, clear=False):
+                mgr = _build_tunnel_manager(7860, "auto", "")
+                self.assertIsNotNone(mgr)
+                assert mgr is not None
+                pinggy_spec = next(t for t in mgr.tunnel_list if t["name"] == "Pinggy")
+                self.assertIn("UserKnownHostsFile=/dev/null", pinggy_spec["command"])
+                for sample in (
+                    "https://rnxyz.run.pinggy-free.link",
+                    "https://abc123.a.free.pinggy.link",
+                    "https://xyz999.a.pinggy.link",
+                ):
+                    self.assertIsNotNone(pinggy_spec["pattern"].search(sample), msg=sample)
+                self.assertIsNone(pinggy_spec["pattern"].search("https://pinggy.io/docs"))
+
+        ngrok_re = re.compile(r"https://[\w.-]+\.ngrok(?:-free)?\.(?:app|io|dev)")
+        for sample in (
+            "https://abcd-1234.ngrok-free.app",
+            "https://abcd-1234.ngrok-free.dev",
+            "https://custom-domain.ngrok.app",
+        ):
+            self.assertIsNotNone(ngrok_re.search(sample), msg=sample)
+        self.assertIsNone(ngrok_re.search("https://dashboard.ngrok.com/get-started"))
+
+    def test_setup_partial_aria2_file_not_skipped_and_reforge_old_branch(self) -> None:
+        self.assertEqual(WEBUI_REGISTRY["ReForge-old"]["branch"], "main-pre-newbackend")
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "sdxl_vae.safetensors"
+            f.write_bytes(b"x" * 4096)
+            self.assertTrue(_is_complete_file(f))
+            (Path(tmp) / "sdxl_vae.safetensors.aria2").write_bytes(b"partial")
+            self.assertFalse(_is_complete_file(f))
+
+    def test_comfy_deps_end_to_end_caching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "requirements.txt").write_text("# already satisfied\n", encoding="utf-8")
+            (root / "custom_nodes" / "dummy_node").mkdir(parents=True)
+            (root / "custom_nodes" / "dummy_node" / "requirements.txt").write_text("\n", encoding="utf-8")
+
+            check_comfyui_dependencies(root)
+            hash_file = root / ".diffusionlab_deps.hash"
+            self.assertTrue(hash_file.exists())
+            first_hash = hash_file.read_text(encoding="utf-8").strip()
+
+            # Second call hits cache without modifying hash
+            check_comfyui_dependencies(root)
+            self.assertEqual(hash_file.read_text(encoding="utf-8").strip(), first_hash)
 
     def test_encryption_preserves_metadata_across_rgb_conversion(self) -> None:
         import io

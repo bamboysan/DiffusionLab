@@ -41,7 +41,7 @@
 | **Fooocus** | `lllyasviel/Fooocus` | `main` | `7865` | `--port 7865 --theme dark` |
 | **Forge** | `lllyasviel/stable-diffusion-webui-forge` | `main` | `7860` | `--disable-xformers --opt-sdp-attention --cuda-stream` |
 | **A1111** | `AUTOMATIC1111/stable-diffusion-webui` | `master` | `7860` | `--xformers` |
-| **ReForge-old** | `Panchovix/stable-diffusion-webui-reForge` | `main-old` | `7860` | `--xformers --cuda-stream` |
+| **ReForge-old** | `Panchovix/stable-diffusion-webui-reForge` | `main-pre-newbackend` | `7860` | `--xformers --cuda-stream` |
 
 ## Key Engineering Highlights
 

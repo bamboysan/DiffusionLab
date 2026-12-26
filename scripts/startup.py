@@ -47,11 +47,15 @@ def bootstrap() -> None:
         activate_python_env(ui)
         export_paths_to_ipython(ui)
 
+    for extra_bin in (Path.home() / ".local" / "bin", Path.home() / ".cargo" / "bin", Path("/usr/local/bin")):
+        if extra_bin.exists() and str(extra_bin) not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = f"{extra_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+
     dotnet_root = Path.home() / ".dotnet"
     if dotnet_root.exists():
         os.environ.setdefault("DOTNET_ROOT", str(dotnet_root))
-        if str(dotnet_root) not in os.environ.get("PATH", ""):
-            os.environ["PATH"] = f"{dotnet_root}:{os.environ.get('PATH', '')}"
+        if str(dotnet_root) not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = f"{dotnet_root}{os.pathsep}{os.environ.get('PATH', '')}"
 
     register_download_magics()
     register_utility_magics()

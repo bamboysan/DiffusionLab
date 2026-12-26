@@ -200,7 +200,10 @@ def set_tokens(line: str = "") -> None:
 
     Usage: %set_tokens civitai=YOUR_KEY hf=YOUR_TOKEN
     """
-    tokens = shlex.split(line)
+    try:
+        tokens = shlex.split(line)
+    except ValueError:
+        tokens = line.split()
     updates: dict[str, str] = {}
     for item in tokens:
         if "=" not in item:

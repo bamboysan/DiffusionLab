@@ -15,7 +15,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.downloader import clone_repo, download_url, log_error, log_info, log_ok, log_warn
-from core.drive import get_drive_root, refresh_drive_links
+from core.drive import get_drive_root, mount_drive, refresh_drive_links
 from core.paths import WorkspacePaths, get_state_dir, load_state, resolve_paths
 
 CATEGORY_KEYS: tuple[str, ...] = (
@@ -292,10 +292,13 @@ def main(argv: list[str] | None = None) -> None:
     if args.payload_file and Path(args.payload_file).exists():
         payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))
     elif os.environ.get("DIFFUSIONLAB_DL_PAYLOAD"):
-        payload = json.loads(os.environ["DIFFUSIONLAB_DL_PAYLOAD"])
+        payload = json.loads(os.environ.pop("DIFFUSIONLAB_DL_PAYLOAD"))
 
     paths = resolve_paths(ui)
     drive_root = get_drive_root()
+    if drive_root is None and (state.get("gdrive") or "drive" in str(payload.get("save_to", "")).lower()):
+        mount_drive()
+        drive_root = get_drive_root()
     _, failed = execute_batch(payload, paths=paths, drive_root=drive_root)
     if failed > 0:
         sys.exit(1)

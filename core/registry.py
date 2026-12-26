@@ -469,7 +469,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "title": "ReForge Old",
         "family": "a1111_forge",
         "repo": "https://github.com/Panchovix/stable-diffusion-webui-reForge",
-        "branch": "main-old",
+        "branch": "main-pre-newbackend",
         "dir_name": "ReForge-old",
         "config_dir": "reforge-old",
         "python_env": "py310",

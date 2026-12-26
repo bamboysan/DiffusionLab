@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -18,7 +19,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.downloader import log_error, log_info, log_warn
-from core.drive import SettingsSyncWatcher, get_drive_root, refresh_drive_links, restore_webui_settings
+from core.drive import SettingsSyncWatcher, get_drive_root, mount_drive, refresh_drive_links, restore_webui_settings
 from core.encryption import DEFAULT_ENCRYPTION_KEY
 from core.env import (
     activate_python_env,
@@ -128,15 +129,15 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
             "Backup 1 - long session",
         ),
         "pinggy": (
-            f"ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -p 80 -R0:127.0.0.1:{port} a.pinggy.io",
+            f"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -p 80 -R0:127.0.0.1:{port} a.pinggy.io",
             "Pinggy",
-            r"https://[\w-]+\.run\.pinggy-free\.link",
+            r"https://[\w.-]+\.(?:pinggy-free|pinggy)\.link",
             "Backup 2 - auto-renews",
         ),
         "ngrok": (
             f"ngrok http http://127.0.0.1:{port} --log stdout",
             "Ngrok",
-            r"https://[\w-]+\.ngrok-free\.[\w.-]+",
+            r"https://[\w.-]+\.ngrok(?:-free)?\.(?:app|io|dev)",
             "Authenticated",
         ),
         "zrok": (
@@ -196,6 +197,18 @@ def _prepare_comfyui(paths, python_exe: str, skip_deps: bool, env: dict[str, str
             subprocess.run([python_exe, str(deps_script), str(paths.webui)], env=env, check=False)
 
 
+def _extract_port_override(extra_args: str) -> int | None:
+    """Extract '--port N' or '--port=N' if the user passed a custom port in Extra_Args."""
+    if not extra_args:
+        return None
+    m = re.search(r"(?:^|\s)--port(?:=|\s+)(\d+)(?:\s|$)", extra_args)
+    if m:
+        val = int(m.group(1))
+        if 1 <= val <= 65535:
+            return val
+    return None
+
+
 def build_launch_command(
     ui: str,
     python_exe: str,
@@ -221,14 +234,15 @@ def build_launch_command(
 
     joined = " ".join(arg_parts)
     if spec["family"] == "a1111_forge":
-        joined = joined.replace("--share", "").strip()
+        joined = re.sub(r"(?<!\S)--share(?!\S)", "", joined)
+        joined = re.sub(r"\s{2,}", " ", joined).strip()
         if is_kaggle() and "--encrypt-pass" not in joined:
             joined = f"{joined} --encrypt-pass={DEFAULT_ENCRYPTION_KEY}".strip()
 
     if ui == "SwarmUI" and "--host" not in joined:
         joined = f"{joined} --host 127.0.0.1".strip()
 
-    if (port != spec["port"] or ui == "Fooocus") and "--port" not in joined:
+    if (port != spec["port"] or ui == "Fooocus") and not re.search(r"(?:^|\s)--port(?:=|\s+)", joined):
         joined = f"{joined} --port {port}".strip()
 
     script = spec["launch_script"]
@@ -275,7 +289,9 @@ def run_launch(args: argparse.Namespace) -> int:
     ensure_tmp_dirs()
     _clean_checkpoints(paths.webui)
 
-    drive_active = bool(state.get("gdrive") or get_drive_root() is not None)
+    if state.get("gdrive") and get_drive_root() is None:
+        mount_drive()
+    drive_active = get_drive_root() is not None
     if drive_active:
         linked = refresh_drive_links(paths)
         restored = restore_webui_settings(paths, prefer_drive=False)
@@ -284,7 +300,7 @@ def run_launch(args: argparse.Namespace) -> int:
 
     spec = WEBUI_REGISTRY[ui]
     python_exe = get_python_executable(ui)
-    port = args.port or spec["port"]
+    port = args.port or _extract_port_override(args.args) or spec["port"]
     gpu_info = _detect_gpu_info()
     cpu_mode = args.cpu or (gpu_info is None and ui != "SwarmUI")
 

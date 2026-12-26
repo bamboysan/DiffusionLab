@@ -4,7 +4,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
-.bamboy-state/
+.diffusionlab-state/
 .ipynb_checkpoints/
 *.log
 *.zip

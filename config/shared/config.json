@@ -1,5 +1,6 @@
 {
   "gradio_theme": "DiffusionLab/minimal",
+  "gradio_themes_cache": true,
   "lora_preferred_name": "Filename",
   "samples_filename_pattern": "[datetime<%Y%m%d_%H%M%S>]",
   "show_progressbar": true,

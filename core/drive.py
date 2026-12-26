@@ -36,6 +36,9 @@ FILE_SYMLINK_CATEGORIES: frozenset[str] = frozenset(
     {"vae", "text_encoders", "controlnet", "adetailer", "upscalers", "unet", "diffusion_models"}
 )
 
+# WebUIs whose directory scanner (os.walk without followlinks=True) skips symlinked subfolders
+FLAT_ONLY_UIS: frozenset[str] = frozenset({"Fooocus"})
+
 # Settings files/directories persisted per WebUI family under MyDrive/<Drive_Folder>/settings/<ui>/
 SETTINGS_FILES_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "a1111_forge": ("config.json", "ui-config.json", "styles.csv"),
@@ -97,6 +100,21 @@ def _target_for_category(paths: WorkspacePaths, category: str) -> Path | None:
     return mapping.get(category)
 
 
+def _merge_dir_no_overwrite(src_dir: Path, dst_dir: Path) -> None:
+    """Recursively copy files from src_dir into dst_dir without overwriting existing destination files."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for item in src_dir.iterdir():
+        dest = dst_dir / item.name
+        if item.is_symlink() and not item.exists():
+            continue
+        if item.is_dir():
+            if dest.exists() and not dest.is_dir():
+                continue
+            _merge_dir_no_overwrite(item, dest)
+        elif not dest.exists():
+            shutil.copy2(item, dest)
+
+
 def _safe_symlink_dir(link_path: Path, source_dir: Path, replace_existing: bool = False) -> None:
     source_dir.mkdir(parents=True, exist_ok=True)
     link_path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,10 +129,7 @@ def _safe_symlink_dir(link_path: Path, source_dir: Path, replace_existing: bool 
     elif link_path.exists():
         if replace_existing:
             if link_path.is_dir():
-                for item in link_path.iterdir():
-                    dest = source_dir / item.name
-                    if not dest.exists():
-                        shutil.move(str(item), str(dest))
+                _merge_dir_no_overwrite(link_path, source_dir)
                 shutil.rmtree(link_path, ignore_errors=True)
             else:
                 link_path.unlink()
@@ -154,7 +169,17 @@ def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
             existing.unlink(missing_ok=True)
 
     linked = 0
+    visited_dirs: set[tuple[int, int]] = set()
     for dirpath, dirnames, filenames in os.walk(source_dir, followlinks=True):
+        try:
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in visited_dirs:
+                dirnames[:] = []
+                continue
+            visited_dirs.add(key)
+        except OSError:
+            continue
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         base = Path(dirpath)
         for fname in sorted(filenames):
@@ -332,6 +357,7 @@ def refresh_drive_links(
         return 0
 
     linked_files = 0
+    force_flat = paths.ui in FLAT_ONLY_UIS
     for category in DRIVE_MODEL_FOLDERS:
         source_dir = drive_root / category
         source_dir.mkdir(parents=True, exist_ok=True)
@@ -339,7 +365,12 @@ def refresh_drive_links(
         if target_dir is None:
             continue
 
-        if category in DIR_SYMLINK_CATEGORIES:
+        if force_flat:
+            stale_dir_link = target_dir / "drive"
+            if stale_dir_link.is_symlink():
+                stale_dir_link.unlink(missing_ok=True)
+            linked_files += _sync_flat_file_symlinks(target_dir, source_dir)
+        elif category in DIR_SYMLINK_CATEGORIES:
             _safe_symlink_dir(target_dir / "drive", source_dir, replace_existing=True)
         elif category in FILE_SYMLINK_CATEGORIES:
             linked_files += _sync_flat_file_symlinks(target_dir, source_dir)

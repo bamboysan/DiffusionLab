@@ -251,7 +251,14 @@ def install_dotnet_for_swarm(webui_dir: Path) -> bool:
 
 def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin")) -> None:
     """Install cloudflared, zrok2 (v2.0.12), ngrok, and gradio-tun wrapper."""
-    bin_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        probe = bin_dir / ".diffusionlab_write_test"
+        probe.touch()
+        probe.unlink(missing_ok=True)
+    except OSError:
+        bin_dir = Path.home() / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
 
     for name, cfg in TUNNEL_BINARIES.items():
         target = bin_dir / cfg["bin"]
@@ -265,6 +272,8 @@ def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin
             if rc == 0 and target.exists():
                 target.chmod(0o755)
                 marker.touch()
+            else:
+                log_warn(f"Could not install tunnel binary '{name}' from {url}")
         elif cfg["type"] == "tar.gz":
             archive = TMP_DIR / Path(url).name
             rc = _run_quiet(f'curl -fsSL -o "{archive}" "{url}" && tar -xzf "{archive}" -C "{bin_dir}"')
@@ -272,6 +281,8 @@ def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin
             if rc == 0 and target.exists():
                 target.chmod(0o755)
                 marker.touch()
+            else:
+                log_warn(f"Could not install tunnel archive '{name}' from {url}")
 
     gradio_script = repo_dir / "core" / "gradio_tunnel.py"
     gradio_wrapper = bin_dir / "gradio-tun"

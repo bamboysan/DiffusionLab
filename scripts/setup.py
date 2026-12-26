@@ -133,13 +133,19 @@ def _install_extensions(paths: WorkspacePaths) -> None:
             clone_repo("https://github.com/gutris1/sd-image-encryption", cwd=paths.extensions)
 
 
+def _is_complete_file(path: Path, min_bytes: int = 1024) -> bool:
+    """Return True only if path is a non-partial file with at least min_bytes."""
+    partial = path.with_name(f"{path.name}.aria2")
+    return path.is_file() and path.stat().st_size >= min_bytes and not partial.exists()
+
+
 def _install_upscalers(paths: WorkspacePaths, drive_root: Path | None = None) -> None:
     log_info("Checking base upscalers")
     target = (drive_root / "upscalers") if drive_root is not None else paths.upscalers
     target.mkdir(parents=True, exist_ok=True)
     for url in BASE_UPSCALERS:
         filename = Path(url).name
-        if (target / filename).exists() or (paths.upscalers / filename).exists():
+        if _is_complete_file(target / filename) or _is_complete_file(paths.upscalers / filename):
             continue
         download_url(url, dest_dir=target, filename=filename)
 
@@ -149,14 +155,14 @@ def _install_default_vae(paths: WorkspacePaths, drive_root: Path | None = None) 
     vae_url, vae_name = SDXL_VAE_URL
     target = (drive_root / "vae") if drive_root is not None else paths.vae
     target.mkdir(parents=True, exist_ok=True)
-    if not (target / vae_name).exists() and not (paths.vae / vae_name).exists():
+    if not _is_complete_file(target / vae_name) and not _is_complete_file(paths.vae / vae_name):
         download_url(vae_url, dest_dir=target, filename=vae_name)
 
     if paths.ui == "ComfyUI" and paths.facerestore is not None:
         paths.facerestore.mkdir(parents=True, exist_ok=True)
         for url in FACERESTORE_MODELS:
             fname = Path(url).name
-            if not (paths.facerestore / fname).exists():
+            if not _is_complete_file(paths.facerestore / fname):
                 download_url(url, dest_dir=paths.facerestore, filename=fname)
 
 
@@ -216,10 +222,14 @@ def run_setup(args: argparse.Namespace) -> int:
         os.environ["CIVITAI_API_KEY"] = civitai_key
         if civitai_source == "Colab Secrets":
             log_info("Loaded Civitai API key from Colab Secrets")
+    else:
+        os.environ.pop("CIVITAI_API_KEY", None)
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
         if hf_source == "Colab Secrets":
             log_info("Loaded HuggingFace token from Colab Secrets")
+    else:
+        os.environ.pop("HF_TOKEN", None)
 
     os.environ["DIFFUSIONLAB_REPO_DIR"] = str(REPO_ROOT)
 

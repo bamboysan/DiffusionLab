@@ -73,6 +73,7 @@ class TunnelManager:
         self._windows = os.name == "nt"
         self.urls: list[tuple[str, Optional[str], str]] = []
         self.active_urls: dict[str, str] = {}
+        self._announced: set[str] = set()
         self.urls_lock = Lock()
         self.proc_lock = Lock()
         self.jobs: list[Thread] = []
@@ -138,7 +139,9 @@ class TunnelManager:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             with self.urls_lock:
                 snapshot = dict(self.active_urls)
-            self.state_file.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+            tmp = self.state_file.with_name(f".{self.state_file.name}.tmp")
+            tmp.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+            os.replace(tmp, self.state_file)
         except Exception:
             pass
 
@@ -152,20 +155,28 @@ class TunnelManager:
             url = f"https://{url}"
 
         name = spec["name"]
+        print_kind: str | None = None
         with self.urls_lock:
             prev = self.active_urls.get(name)
             self.active_urls[name] = url
             if prev != url:
                 self.urls.append((url, spec.get("note"), name))
+            if self.printed.is_set():
+                if prev is not None and prev != url:
+                    self._announced.add(name)
+                    print_kind = "reconnect"
+                elif name not in self._announced:
+                    self._announced.add(name)
+                    print_kind = "initial"
 
         self._persist_urls()
 
-        if announce_reconnect and self.printed.is_set() and prev != url:
+        if print_kind == "reconnect" or (announce_reconnect and print_kind == "initial" and prev is not None):
             print(
                 f"\n{GREEN}[RECONNECT]{RESET} {CYAN}{name:<11}{RESET} : {url}\n",
                 flush=True,
             )
-        elif not announce_reconnect and self.printed.is_set() and prev is None:
+        elif print_kind == "initial":
             note = f"  ({spec['note']})" if spec.get("note") else ""
             print(
                 f"{GREEN}[TUNNEL]{RESET} {CYAN}{name:<11}{RESET} : {url}{note}",
@@ -179,6 +190,17 @@ class TunnelManager:
             except Exception:
                 pass
         return True
+
+    def _is_local_port_still_alive(self) -> bool:
+        """Confirm local WebUI is truly down (3 checks) rather than briefly busy loading a checkpoint."""
+        for attempt in range(3):
+            if self.stop_event.is_set():
+                return False
+            if self.is_port_open(self.port):
+                return True
+            if attempt < 2 and self.stop_event.wait(1.0):
+                return False
+        return False
 
     def _run_worker(self, spec: TunnelSpec) -> None:
         name = spec["name"]
@@ -196,16 +218,20 @@ class TunnelManager:
 
         while not self.stop_event.is_set():
             started_at = time.monotonic()
+            proc: subprocess.Popen | None = None
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL,
-                    text=True,
-                    bufsize=1,
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if self._windows else 0,
-                )
+                popen_kwargs: dict = {
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "stdin": subprocess.DEVNULL,
+                    "text": True,
+                    "bufsize": 1,
+                }
+                if self._windows:
+                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                else:
+                    popen_kwargs["start_new_session"] = True
+                proc = subprocess.Popen(cmd, **popen_kwargs)
                 with self.proc_lock:
                     if self.stop_event.is_set():
                         proc.terminate()
@@ -231,12 +257,18 @@ class TunnelManager:
             except Exception as exc:
                 with log_file.open("a", encoding="utf-8") as log_fh:
                     log_fh.write(f"[ERROR] {exc}\n")
+            finally:
+                if proc is not None and proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
 
             if self.stop_event.is_set() or not self.auto_restart:
                 break
 
             # Stop respawning if the local WebUI port itself went down
-            if self.check_local_port and not self.is_port_open(self.port):
+            if self.check_local_port and not self._is_local_port_still_alive():
                 break
 
             uptime = time.monotonic() - started_at
@@ -286,6 +318,9 @@ class TunnelManager:
 
         with self.urls_lock:
             collected = list(self.active_urls.items())
+            for name, _ in collected:
+                self._announced.add(name)
+            self.printed.set()
 
         if collected:
             order = {n.lower(): i for i, n in enumerate(self.DISPLAY_PRIORITY)}
@@ -306,8 +341,6 @@ class TunnelManager:
             else:
                 print(f"[INFO] Connecting in background: {', '.join(missing)}", flush=True)
 
-        self.printed.set()
-
     def __enter__(self) -> "TunnelManager":
         if self._is_running:
             raise RuntimeError("TunnelManager is already running.")
@@ -316,6 +349,11 @@ class TunnelManager:
 
         self.stop_event.clear()
         self.printed.clear()
+        with self.urls_lock:
+            self._announced.clear()
+            self.active_urls.clear()
+            self.urls.clear()
+        self._persist_urls()
 
         printer = Thread(target=self._print_worker, daemon=True)
         printer.start()
@@ -341,7 +379,10 @@ class TunnelManager:
         for proc in procs:
             if proc.poll() is None:
                 try:
-                    proc.terminate()
+                    if not self._windows:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    else:
+                        proc.terminate()
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     if self._windows:
@@ -349,7 +390,14 @@ class TunnelManager:
                             proc.send_signal(signal.CTRL_BREAK_EVENT)
                         except Exception:
                             pass
-                    proc.kill()
+                        proc.kill()
+                    else:
+                        try:
+                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                except ProcessLookupError:
+                    pass
             if proc.stdout:
                 try:
                     proc.stdout.close()

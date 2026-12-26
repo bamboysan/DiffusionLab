@@ -46,8 +46,7 @@ def log_error(msg: str) -> None:
     print(f"{RED}[ERROR]{RESET} {msg}")
 
 
-def _clear_line() -> str:
-    return "\r\033[K"
+CLEAR_LINE = "\r\033[K"
 
 
 class CivitaiClient:
@@ -358,15 +357,19 @@ def classify_url(url: str) -> dict[str, Any]:
     }
 
 
+def _safe_shlex_split(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
 def parse_download_spec(line: str, cwd: Path | None = None) -> tuple[str, Path, str | None] | None:
     """Parse '<url> [dest_dir] [filename]' with support for quoted arguments."""
     cleaned = line.split("#", 1)[0].strip()
     if not cleaned:
         return None
-    try:
-        parts = shlex.split(cleaned)
-    except ValueError:
-        parts = cleaned.split()
+    parts = _safe_shlex_split(cleaned)
     if not parts:
         return None
 
@@ -495,6 +498,7 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
 
     user_agent = CivitaiClient.headers(False)["User-Agent"] if kind["civitai"] else "Mozilla/5.0"
     extra_headers: list[str] = [f"--header=User-Agent: {user_agent}"]
+    original_hf_url = resolved_url if kind["huggingface"] else None
 
     if kind["civitai"] and f"{kind['civitai']}/api/download/models/" in resolved_url:
         preflight_headers = {"User-Agent": user_agent}
@@ -534,8 +538,42 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
             if civitai_key:
                 extra_headers.append(f"--header=Authorization: Bearer {civitai_key}")
 
-    if kind["huggingface"] and hf_token:
-        extra_headers.append(f"--header=Authorization: Bearer {hf_token}")
+    def _preflight_hf(source_url: str) -> tuple[str | None, bool]:
+        """Resolve HuggingFace redirect to pre-signed CDN/Xet URL without leaking Authorization header."""
+        hf_headers = {"User-Agent": user_agent}
+        if hf_token:
+            hf_headers["Authorization"] = f"Bearer {hf_token}"
+        try:
+            with requests.get(
+                source_url,
+                headers=hf_headers,
+                allow_redirects=True,
+                stream=True,
+                timeout=30,
+            ) as resp:
+                if resp.status_code in (401, 403):
+                    log_error(
+                        f"HuggingFace denied access (HTTP {resp.status_code}) for {final_name or source_url}. "
+                        "Provide HF_TOKEN in Setup or Colab Secrets and accept the repo license on HuggingFace."
+                    )
+                    return None, False
+                if resp.status_code == 404:
+                    log_error(f"HuggingFace file not found (HTTP 404): {source_url}")
+                    return None, False
+                target_url = resp.url or source_url
+                still_hf = "huggingface.co" in urlparse(target_url).netloc.lower()
+                return target_url, still_hf
+        except Exception as exc:
+            log_warn(f"HuggingFace preflight failed ({exc}); falling back to direct download.")
+            return source_url, True
+
+    if kind["huggingface"]:
+        hf_resolved, keep_hf_auth = _preflight_hf(resolved_url)
+        if not hf_resolved:
+            return False
+        resolved_url = hf_resolved
+        if keep_hf_auth and hf_token:
+            extra_headers.append(f"--header=Authorization: Bearer {hf_token}")
 
     if client:
         client.fetch_extras_async(dest_dir, final_name)
@@ -544,22 +582,25 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
         log_warn("aria2c not found; falling back to curl.")
         return _download_curl(resolved_url, dest_dir, final_name, headers=extra_headers)
 
-    cmd = [
-        "aria2c",
-        *extra_headers,
-        "--allow-overwrite=true",
-        "--auto-file-renaming=false",
-        "--console-log-level=error",
-        "--stderr=true",
-        "-c",
-        "-x16",
-        "-s16",
-        "-k1M",
-        "-d",
-        str(dest_dir),
-        *(["-o", final_name] if final_name else ["--content-disposition=true"]),
-        resolved_url,
-    ]
+    def _build_aria2_cmd(target_url: str, hdrs: list[str]) -> list[str]:
+        return [
+            "aria2c",
+            *hdrs,
+            "--allow-overwrite=true",
+            "--auto-file-renaming=false",
+            "--console-log-level=error",
+            "--stderr=true",
+            "-c",
+            "-x16",
+            "-s16",
+            "-k1M",
+            "-d",
+            str(dest_dir),
+            *(["-o", final_name] if final_name else ["--content-disposition=true"]),
+            target_url,
+        ]
+
+    cmd = _build_aria2_cmd(resolved_url, extra_headers)
 
     display_name = final_name or Path(urlparse(resolved_url).path).name or "file"
     max_attempts = 15 if kind["huggingface"] else 1
@@ -589,12 +630,17 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                     size_str = f" {sizes}" if sizes else ""
                     eta_str = f" ETA {eta}" if eta else ""
                     sys.stdout.write(
-                        f"{_clear_line}[DL] {display_name} {pct}{size_str} {speed}/s{eta_str}"
+                        f"{CLEAR_LINE}[DL] {display_name} {pct}{size_str} {speed}/s{eta_str}"
                     )
                     sys.stdout.flush()
                     printed_progress = True
 
             proc.wait()
+            if proc.stderr:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
             full_err = "".join(captured)
 
             if (
@@ -605,10 +651,17 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                 and attempt < max_attempts
             ):
                 sys.stdout.write(
-                    f"{_clear_line}[WAIT] Retrying {display_name} ({attempt}/{max_attempts})..."
+                    f"{CLEAR_LINE}[WAIT] Retrying {display_name} ({attempt}/{max_attempts})..."
                 )
                 sys.stdout.flush()
                 time.sleep(1.5)
+                if original_hf_url:
+                    refreshed, keep_auth = _preflight_hf(original_hf_url)
+                    if refreshed:
+                        retry_headers = [f"--header=User-Agent: {user_agent}"]
+                        if keep_auth and hf_token:
+                            retry_headers.append(f"--header=Authorization: Bearer {hf_token}")
+                        cmd = _build_aria2_cmd(refreshed, retry_headers)
                 continue
 
             if proc.returncode == 0:
@@ -618,7 +671,7 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                         cols = [c.strip() for c in line.split("|")]
                         if len(cols) >= 4 and cols[3]:
                             saved_path = cols[3]
-                sys.stdout.write(f"{_clear_line}{GREEN}[OK]{RESET} {saved_path}\n")
+                sys.stdout.write(f"{CLEAR_LINE}{GREEN}[OK]{RESET} {saved_path}\n")
                 sys.stdout.flush()
                 return True
 
@@ -645,19 +698,36 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
 
 def _download_gdrive(url: str, dest_dir: Path, filename: str | None) -> bool:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    if shutil.which("gdown") is None:
-        log_info("Installing gdown for Google Drive downloads")
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "gdown"],
+    gdown_bin = shutil.which("gdown")
+    if gdown_bin is None:
+        check_mod = subprocess.run(
+            [sys.executable, "-c", "import gdown"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
         )
-    if shutil.which("gdown") is None:
-        log_error("gdown is unavailable; cannot download Google Drive link.")
-        return False
+        if check_mod.returncode != 0:
+            log_info("Installing gdown for Google Drive downloads")
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-q", "gdown"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            gdown_bin = shutil.which("gdown")
+            check_mod = subprocess.run(
+                [sys.executable, "-c", "import gdown"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if gdown_bin is None and check_mod.returncode != 0:
+                log_error("gdown is unavailable; cannot download Google Drive link.")
+                return False
+
+    base_cmd = [gdown_bin] if gdown_bin else [sys.executable, "-m", "gdown"]
     is_folder = "drive.google.com/drive/folders" in url
-    cmd = ["gdown", "--fuzzy"]
+    cmd = [*base_cmd, "--fuzzy"]
     if is_folder:
         cmd.append("--folder")
     cmd.append(url)
@@ -685,11 +755,16 @@ def _download_gdrive(url: str, dest_dir: Path, filename: str | None) -> bool:
                 label = Path(saved).name
                 continue
             if "%" in line and "/" in line:
-                sys.stdout.write(f"{_clear_line}[DL] {label} {line}")
+                sys.stdout.write(f"{CLEAR_LINE}[DL] {label} {line}")
                 sys.stdout.flush()
         proc.wait()
+        if proc.stdout:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
         if proc.returncode == 0:
-            sys.stdout.write(f"{_clear_line}{GREEN}[OK]{RESET} {saved or dest_dir}\n")
+            sys.stdout.write(f"{CLEAR_LINE}{GREEN}[OK]{RESET} {saved or dest_dir}\n")
             sys.stdout.flush()
             return True
         sys.stdout.write("\n")
@@ -708,14 +783,22 @@ def _download_curl(
     headers: list[str] | None = None,
 ) -> bool:
     dest_dir.mkdir(parents=True, exist_ok=True)
+    if filename:
+        existing_file = dest_dir / filename
+        min_bytes = 1 if Path(filename).suffix.lower() in {".yaml", ".yml", ".json", ".txt"} else 1024
+        if existing_file.is_file() and existing_file.stat().st_size >= min_bytes:
+            print(f"[SKIP] Already exists: {existing_file}")
+            return True
+
     label = filename or Path(urlparse(url).path).name or "download"
     cmd = ["curl", "-fSL", "--progress-bar"]
     for h in headers or ():
         if h.startswith("--header="):
             cmd.extend(["-H", h[len("--header="):]])
     cmd.append(url)
-    if filename:
-        cmd.extend(["-o", str(dest_dir / filename)])
+    target_path = (dest_dir / filename) if filename else None
+    if target_path is not None:
+        cmd.extend(["-o", str(target_path)])
     else:
         cmd.extend(["-O", "-J"])
 
@@ -731,6 +814,8 @@ def _download_curl(
         if proc.returncode == 0:
             log_ok(f"{dest_dir / label}")
             return True
+        if target_path is not None and target_path.exists() and target_path.stat().st_size == 0:
+            target_path.unlink(missing_ok=True)
         log_error(f"curl failed for {url}: {stderr.strip()}")
         return False
     except KeyboardInterrupt:
@@ -761,7 +846,7 @@ def download_file(spec: str, cwd: Path | None = None) -> bool:
     if not cleaned:
         return True
 
-    first_token = shlex.split(cleaned)[0]
+    first_token = _safe_shlex_split(cleaned)[0]
     maybe_txt = Path(first_token).expanduser()
     if first_token.endswith(".txt") and maybe_txt.is_file():
         ok = True
@@ -799,7 +884,7 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
     for entry in entries:
         if entry.startswith("git clone "):
             entry = entry[len("git clone "):].strip()
-        tokens = _normalize_git_tokens(shlex.split(entry))
+        tokens = _normalize_git_tokens(_safe_shlex_split(entry))
         if not tokens:
             continue
 
@@ -837,6 +922,8 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
             log_error(f"Failed to clone {repo_url}")
             for err_line in proc.stdout.splitlines()[-3:]:
                 print(f"  {DIM}{err_line}{RESET}")
+            if dest_path.exists() and not (dest_path / ".git").exists():
+                shutil.rmtree(dest_path, ignore_errors=True)
             all_ok = False
 
     return all_ok
