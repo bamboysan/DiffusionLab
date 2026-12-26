@@ -209,6 +209,23 @@ def sync_drive_magic(_line: str = "") -> None:
     log_ok(f"Drive synced ({drive_root}, {linked} direct file link(s))")
 
 
+def backup_settings_magic(_line: str = "") -> None:
+    """Back up active WebUI settings files (config.json, ui-config.json, styles.csv) to Google Drive."""
+    from core.drive import backup_webui_settings, get_drive_root
+
+    ui = load_state().get("ui")
+    if not ui:
+        log_warn("No active WebUI found.")
+        return
+    drive_root = get_drive_root()
+    if drive_root is None:
+        log_warn("Google Drive is not mounted.")
+        return
+    paths = resolve_paths(ui)
+    saved = backup_webui_settings(paths)
+    log_ok(f"Settings backup complete ({saved} file(s) updated in {drive_root / 'settings'})")
+
+
 def register_utility_magics() -> None:
     """Register all Bamboy utility line magics in IPython."""
     try:
@@ -224,5 +241,6 @@ def register_utility_magics() -> None:
         ip.register_magic_function(update_webui, "line", "update_webui")
         ip.register_magic_function(set_tokens, "line", "set_tokens")
         ip.register_magic_function(sync_drive_magic, "line", "sync_drive")
+        ip.register_magic_function(backup_settings_magic, "line", "backup_settings")
     except Exception:
         pass

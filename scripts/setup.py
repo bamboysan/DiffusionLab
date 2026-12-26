@@ -25,7 +25,7 @@ from core.downloader import (
     log_warn,
     register_download_magics,
 )
-from core.drive import DRIVE_MODEL_FOLDERS, get_drive_root, sync_google_drive
+from core.drive import DRIVE_MODEL_FOLDERS, get_drive_root, refresh_drive_links, sync_google_drive
 from core.env import (
     ensure_system_packages,
     install_dotnet_for_swarm,
@@ -134,21 +134,24 @@ def _install_extensions(paths: WorkspacePaths) -> None:
             clone_repo("https://github.com/gutris1/sd-image-encryption", cwd=paths.extensions)
 
 
-def _install_upscalers(paths: WorkspacePaths) -> None:
-    log_info("Downloading base upscalers")
-    paths.upscalers.mkdir(parents=True, exist_ok=True)
+def _install_upscalers(paths: WorkspacePaths, drive_root: Path | None = None) -> None:
+    log_info("Checking base upscalers")
+    target = (drive_root / "upscalers") if drive_root is not None else paths.upscalers
+    target.mkdir(parents=True, exist_ok=True)
     for url in BASE_UPSCALERS:
         filename = Path(url).name
-        if (paths.upscalers / filename).exists():
+        if (target / filename).exists() or (paths.upscalers / filename).exists():
             continue
-        download_file(f"{url} {paths.upscalers} {filename}")
+        download_file(f"{url} {target} {filename}")
 
 
-def _install_default_vae(paths: WorkspacePaths) -> None:
-    log_info("Downloading default SDXL VAE (fp16-fix)")
+def _install_default_vae(paths: WorkspacePaths, drive_root: Path | None = None) -> None:
+    log_info("Checking default SDXL VAE (fp16-fix)")
     vae_url, vae_name = SDXL_VAE_URL
-    if not (paths.vae / vae_name).exists():
-        download_file(f"{vae_url} {paths.vae} {vae_name}")
+    target = (drive_root / "vae") if drive_root is not None else paths.vae
+    target.mkdir(parents=True, exist_ok=True)
+    if not (target / vae_name).exists() and not (paths.vae / vae_name).exists():
+        download_file(f"{vae_url} {target} {vae_name}")
 
     if paths.ui == "ComfyUI" and paths.facerestore is not None:
         paths.facerestore.mkdir(parents=True, exist_ok=True)
@@ -244,15 +247,6 @@ def run_setup(args: argparse.Namespace) -> int:
 
     install_tunnel_binaries(REPO_ROOT)
 
-    if not args.no_sdxl_vae:
-        _install_default_vae(paths)
-
-    if not args.no_upscalers:
-        _install_upscalers(paths)
-
-    if not args.no_extensions:
-        _install_extensions(paths)
-
     drive_root = None
     if args.gdrive:
         custom_links = None
@@ -263,6 +257,18 @@ def run_setup(args: argparse.Namespace) -> int:
             except Exception:
                 log_warn("Could not parse BAMBOY_CUSTOM_LINKS JSON; skipping custom links.")
         drive_root = sync_google_drive(paths, drive_folder=args.drive_folder, custom_links=custom_links)
+
+    if not args.no_sdxl_vae:
+        _install_default_vae(paths, drive_root=drive_root)
+
+    if not args.no_upscalers:
+        _install_upscalers(paths, drive_root=drive_root)
+
+    if drive_root is not None:
+        refresh_drive_links(paths, drive_folder=args.drive_folder)
+
+    if not args.no_extensions:
+        _install_extensions(paths)
 
     export_paths_to_ipython(ui)
     register_download_magics()
@@ -284,6 +290,7 @@ def run_setup(args: argparse.Namespace) -> int:
     print(f"Default VAE  : sdxl_vae.safetensors ({'Installed' if not args.no_sdxl_vae else 'Skipped'})")
     if drive_root is not None:
         print(f"Google Drive : {drive_root}")
+        print(f"Settings Sync: {drive_root / 'settings' / spec['config_dir']}")
         print(f"Drive Folders: {', '.join(DRIVE_MODEL_FOLDERS)}")
     else:
         print("Google Drive : Disabled")

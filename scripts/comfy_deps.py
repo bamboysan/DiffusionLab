@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 from importlib.metadata import PackageNotFoundError, distribution
 import os
@@ -189,8 +190,41 @@ def run_install_script(script_path: Path) -> None:
         print(f"[WARN] {script_path.parent.name}/install.py exited with code {proc.returncode}")
 
 
-def check_comfyui_dependencies(comfy_root: Path | None = None) -> None:
+def compute_deps_fingerprint(root: Path) -> str:
+    """Hash main requirements and active custom node requirements/installers for auto-caching."""
+    h = hashlib.sha256()
+    main_req = root / "requirements.txt"
+    if main_req.exists():
+        st = main_req.stat()
+        h.update(f"main:{st.st_size}:{int(st.st_mtime)}".encode("utf-8"))
+
+    nodes_dir = root / "custom_nodes"
+    if nodes_dir.exists():
+        for node in sorted(nodes_dir.iterdir()):
+            if not node.is_dir() or node.name.startswith(".") or node.name.endswith(".disabled") or node.name == "__pycache__":
+                continue
+            h.update(f"node:{node.name}".encode("utf-8"))
+            for rel in ("requirements.txt", "install.py"):
+                f = node / rel
+                if f.exists():
+                    st = f.stat()
+                    h.update(f"{node.name}/{rel}:{st.st_size}:{int(st.st_mtime)}".encode("utf-8"))
+    return h.hexdigest()
+
+
+def check_comfyui_dependencies(comfy_root: Path | None = None, force: bool = False) -> None:
     root = (comfy_root or Path.cwd()).resolve()
+    cache_file = root / ".bamboy_deps.hash"
+    fingerprint = compute_deps_fingerprint(root)
+
+    if not force and cache_file.exists():
+        try:
+            if cache_file.read_text(encoding="utf-8").strip() == fingerprint:
+                print("[OK] ComfyUI dependencies unchanged (cached)")
+                return
+        except OSError:
+            pass
+
     main_req = root / "requirements.txt"
     if main_req.exists():
         install_requirements_file(main_req)
@@ -207,9 +241,15 @@ def check_comfyui_dependencies(comfy_root: Path | None = None) -> None:
         install_requirements_file(node / "requirements.txt")
         run_install_script(node / "install.py")
 
+    try:
+        cache_file.write_text(fingerprint, encoding="utf-8")
+    except OSError:
+        pass
     print("[OK] ComfyUI dependencies verified")
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.cwd()
-    check_comfyui_dependencies(target)
+    force_flag = "--force" in sys.argv
+    pos = [a for a in sys.argv[1:] if not a.startswith("-")]
+    target = Path(pos[0]) if pos else Path.cwd()
+    check_comfyui_dependencies(target, force=force_flag)

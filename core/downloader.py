@@ -437,6 +437,15 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
         return False
 
     dest_dir.mkdir(parents=True, exist_ok=True)
+    if final_name:
+        existing_file = dest_dir / final_name
+        partial_marker = dest_dir / f"{final_name}.aria2"
+        if existing_file.is_file() and existing_file.stat().st_size >= 10240 and not partial_marker.exists():
+            if client:
+                client.fetch_extras_async(dest_dir, final_name)
+            print(f"[SKIP] Already exists: {existing_file}")
+            return True
+
     kind = classify_url(resolved_url)
     civitai_key, hf_token = get_tokens()
 

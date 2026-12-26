@@ -1,7 +1,8 @@
-"""Thread-safe, icon-free multi-tunnel manager for cloud WebUI exposure."""
+"""Thread-safe, self-healing, icon-free multi-tunnel manager for cloud WebUI exposure."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -38,9 +39,14 @@ class TunnelSpec(TypedDict):
 
 
 class TunnelManager:
-    """Run one or more reverse-proxy tunnels against a local port."""
+    """Run one or more self-healing reverse-proxy tunnels against a local port.
 
-    DISPLAY_PRIORITY = ("Gradio", "Cloudflared", "Pinggy", "Ngrok", "Zrok")
+    If an individual tunnel process drops or expires (for example Pinggy at 60 min),
+    only that tunnel is automatically restarted while the WebUI and sibling tunnels
+    keep running without interruption.
+    """
+
+    DISPLAY_PRIORITY = ("Cloudflared", "Gradio", "Ngrok", "Zrok", "Pinggy")
 
     def __init__(
         self,
@@ -48,6 +54,9 @@ class TunnelManager:
         check_local_port: bool = True,
         timeout: int = 30,
         log_dir: StrOrPath | None = None,
+        state_file: StrOrPath | None = None,
+        auto_restart: bool = True,
+        max_restarts: int = 20,
         debug: bool = False,
     ) -> None:
         self.port = port
@@ -55,14 +64,19 @@ class TunnelManager:
         self.timeout = max(5, timeout)
         self.log_dir = Path(log_dir) if log_dir else Path("/tmp/bamboy-tunnels")
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.state_file = Path(state_file) if state_file else None
+        self.auto_restart = auto_restart
+        self.max_restarts = max(0, max_restarts)
         self.debug = debug
 
         self._is_running = False
         self._windows = os.name == "nt"
         self.urls: list[tuple[str, Optional[str], str]] = []
+        self.active_urls: dict[str, str] = {}
         self.urls_lock = Lock()
+        self.proc_lock = Lock()
         self.jobs: list[Thread] = []
-        self.processes: list[subprocess.Popen] = []
+        self.processes: dict[str, subprocess.Popen] = {}
         self.tunnel_list: list[TunnelSpec] = []
         self.stop_event = Event()
         self.printed = Event()
@@ -117,7 +131,18 @@ class TunnelManager:
                 return False
             time.sleep(interval)
 
-    def _extract_url(self, line: str, spec: TunnelSpec) -> bool:
+    def _persist_urls(self) -> None:
+        if self.state_file is None:
+            return
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            with self.urls_lock:
+                snapshot = dict(self.active_urls)
+            self.state_file.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _extract_url(self, line: str, spec: TunnelSpec, announce_reconnect: bool = False) -> bool:
         match = spec["pattern"].search(line)
         if not match:
             return False
@@ -126,13 +151,25 @@ class TunnelManager:
         if not url.startswith(("http://", "https://")):
             url = f"https://{url}"
 
+        name = spec["name"]
         with self.urls_lock:
-            self.urls.append((url, spec.get("note"), spec["name"]))
+            prev = self.active_urls.get(name)
+            self.active_urls[name] = url
+            if prev != url:
+                self.urls.append((url, spec.get("note"), name))
+
+        self._persist_urls()
+
+        if announce_reconnect and self.printed.is_set() and prev != url:
+            print(
+                f"\n{GREEN}[RECONNECT]{RESET} {CYAN}{name:<11}{RESET} : {url}\n",
+                flush=True,
+            )
 
         cb = spec.get("callback")
         if cb:
             try:
-                cb(url, spec.get("note"), spec["name"])
+                cb(url, spec.get("note"), name)
             except Exception:
                 pass
         return True
@@ -149,34 +186,70 @@ class TunnelManager:
             return
 
         cmd: Union[str, list[str]] = cmd_str if self._windows else shlex.split(cmd_str)
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                bufsize=1,
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if self._windows else 0,
-            )
-            self.processes.append(proc)
+        restarts = 0
 
-            extracted = False
-            with log_file.open("a", encoding="utf-8") as log_fh:
-                assert proc.stdout is not None
-                while not self.stop_event.is_set():
-                    line = proc.stdout.readline()
-                    if not line:
-                        if proc.poll() is not None:
-                            break
-                        continue
-                    log_fh.write(line)
-                    log_fh.flush()
-                    if not extracted:
-                        extracted = self._extract_url(line, spec)
-        except Exception as exc:
-            with log_file.open("a", encoding="utf-8") as log_fh:
-                log_fh.write(f"[ERROR] {exc}\n")
+        while not self.stop_event.is_set():
+            started_at = time.monotonic()
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if self._windows else 0,
+                )
+                with self.proc_lock:
+                    self.processes[name] = proc
+
+                extracted = False
+                with log_file.open("a", encoding="utf-8") as log_fh:
+                    assert proc.stdout is not None
+                    while not self.stop_event.is_set():
+                        line = proc.stdout.readline()
+                        if not line:
+                            if proc.poll() is not None:
+                                break
+                            continue
+                        log_fh.write(line)
+                        log_fh.flush()
+                        if not extracted:
+                            extracted = self._extract_url(
+                                line, spec, announce_reconnect=(restarts > 0)
+                            )
+                proc.wait()
+            except Exception as exc:
+                with log_file.open("a", encoding="utf-8") as log_fh:
+                    log_fh.write(f"[ERROR] {exc}\n")
+
+            if self.stop_event.is_set() or not self.auto_restart:
+                break
+
+            # Stop respawning if the local WebUI port itself went down
+            if self.check_local_port and not self.is_port_open(self.port):
+                break
+
+            uptime = time.monotonic() - started_at
+            if uptime > 300:
+                restarts = 0
+
+            restarts += 1
+            if restarts > self.max_restarts:
+                print(
+                    f"{YELLOW}[WARN]{RESET} Tunnel {name} reached max restarts ({self.max_restarts}).",
+                    flush=True,
+                )
+                break
+
+            delay = min(15, 2 * restarts)
+            if self.printed.is_set():
+                print(
+                    f"{YELLOW}[WARN]{RESET} Tunnel {name} disconnected; reconnecting in {delay}s (WebUI still running)...",
+                    flush=True,
+                )
+            if self.stop_event.wait(delay):
+                break
 
     def _print_worker(self) -> None:
         if self.check_local_port:
@@ -187,27 +260,26 @@ class TunnelManager:
 
         expected = len(self.tunnel_list)
         start = time.monotonic()
-        seen: set[str] = set()
-        collected: list[tuple[str, str]] = []
 
         while (time.monotonic() - start) < self.timeout and not self.stop_event.is_set():
             with self.urls_lock:
-                for url, _, name in self.urls:
-                    if url not in seen:
-                        seen.add(url)
-                        collected.append((name, url))
-                ready = len(self.urls) >= expected
+                ready = len(self.active_urls) >= expected
             if ready:
                 break
             time.sleep(0.5)
 
+        with self.urls_lock:
+            collected = list(self.active_urls.items())
+
         if collected:
             order = {n.lower(): i for i, n in enumerate(self.DISPLAY_PRIORITY)}
             collected.sort(key=lambda item: order.get(item[0].lower(), len(order)))
-            print("\n--- Public URLs ---")
+            notes = {t["name"]: t.get("note") for t in self.tunnel_list}
+            print("\n--- Public URLs (switch to any backup URL if one drops) ---")
             for name, url in collected:
-                print(f"{GREEN}[TUNNEL]{RESET} {CYAN}{name:<11}{RESET} : {url}")
-            print("-------------------\n", flush=True)
+                note = f"  ({notes[name]})" if notes.get(name) else ""
+                print(f"{GREEN}[TUNNEL]{RESET} {CYAN}{name:<11}{RESET} : {url}{note}")
+            print("-----------------------------------------------------------\n", flush=True)
 
         active_names = {name for name, _ in collected}
         missing = [t["name"] for t in self.tunnel_list if t["name"] not in active_names]
@@ -242,7 +314,11 @@ class TunnelManager:
             return
 
         self.stop_event.set()
-        for proc in self.processes:
+        with self.proc_lock:
+            procs = list(self.processes.values())
+            self.processes.clear()
+
+        for proc in procs:
             if proc.poll() is None:
                 try:
                     proc.terminate()
@@ -264,8 +340,8 @@ class TunnelManager:
             job.join(timeout=3)
 
         self.urls.clear()
+        self.active_urls.clear()
         self.jobs.clear()
-        self.processes.clear()
         self._is_running = False
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:

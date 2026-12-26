@@ -15,13 +15,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.downloader import CivitaiClient, classify_url, parse_download_spec
-from core.drive import DRIVE_MODEL_FOLDERS, refresh_drive_links, sync_google_drive
+from core.downloader import CivitaiClient, _download_aria2, classify_url, parse_download_spec
+from core.drive import (
+    DRIVE_MODEL_FOLDERS,
+    SettingsSyncWatcher,
+    backup_webui_settings,
+    refresh_drive_links,
+    restore_webui_settings,
+    sync_google_drive,
+)
 from core.model_downloader_ui import build_sections, collect_jobs
 from core.paths import resolve_paths
 from core.registry import PYTHON_ENVS, SDXL_VAE_URL, WEBUI_ORDER, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
-from scripts.comfy_deps import parse_requirement_line
+from scripts.comfy_deps import compute_deps_fingerprint, parse_requirement_line
 from scripts.launch import build_launch_command, parse_args as parse_launch_args
 from scripts.setup import parse_args as parse_setup_args
 
@@ -68,6 +75,7 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertNotIn("ControlNet_Widget", nb_text)
         self.assertNotIn("Install_Upscalers", nb_text)
         self.assertNotIn("Install_Base_Assets", nb_text)
+        self.assertNotIn("Skip_ComfyUI_Deps", nb_text)
         self.assertNotIn("civitai.red/api/download", nb_text)
         self.assertNotIn("bigblu25dmix", nb_text)
         self.assertNotIn("hf_", nb_text)
@@ -242,15 +250,99 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertIn("--sage --fast-fp8", cmd)
 
     def test_tunnel_manager_url_extraction(self) -> None:
-        mgr = TunnelManager(port=7860, check_local_port=False, timeout=5)
-        mgr.add_tunnel(command="echo test", name="Cloudflared", pattern=r"https://[\w-]+\.trycloudflare\.com")
-        matched = mgr._extract_url(
-            "2026-12-26 INF |  https://demo-bamboy-123.trycloudflare.com  |",
-            mgr.tunnel_list[0],
-        )
-        self.assertTrue(matched)
-        self.assertEqual(mgr.urls[0][0], "https://demo-bamboy-123.trycloudflare.com")
-        self.assertEqual(mgr.urls[0][2], "Cloudflared")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "tunnels.json"
+            mgr = TunnelManager(
+                port=7860,
+                check_local_port=False,
+                timeout=5,
+                state_file=state_file,
+                auto_restart=True,
+            )
+            mgr.add_tunnel(command="echo test", name="Cloudflared", pattern=r"https://[\w-]+\.trycloudflare\.com")
+            matched = mgr._extract_url(
+                "2026-12-26 INF |  https://demo-bamboy-123.trycloudflare.com  |",
+                mgr.tunnel_list[0],
+            )
+            self.assertTrue(matched)
+            self.assertEqual(mgr.active_urls["Cloudflared"], "https://demo-bamboy-123.trycloudflare.com")
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["Cloudflared"], "https://demo-bamboy-123.trycloudflare.com")
+
+            # Simulate reconnect producing a new URL
+            mgr._extract_url(
+                "2026-12-26 INF |  https://demo-bamboy-456.trycloudflare.com  |",
+                mgr.tunnel_list[0],
+                announce_reconnect=True,
+            )
+            self.assertEqual(mgr.active_urls["Cloudflared"], "https://demo-bamboy-456.trycloudflare.com")
+            saved2 = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved2["Cloudflared"], "https://demo-bamboy-456.trycloudflare.com")
+
+    def test_persistent_webui_settings_backup_and_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_mydrive = base / "MyDrive"
+            fake_mydrive.mkdir(parents=True, exist_ok=True)
+
+            # Session 1: initial default config + user edits config.json and styles.csv
+            paths1 = resolve_paths("Forge-Neo", home=base / "session1", repo=REPO_ROOT)
+            paths1.webui.mkdir(parents=True, exist_ok=True)
+            (paths1.webui / "config.json").write_text('{"sd_vae": "sdxl_vae.safetensors"}', encoding="utf-8")
+            (paths1.webui / "styles.csv").write_text("name,prompt,negative_prompt\nclean,masterpiece,blurry\n", encoding="utf-8")
+
+            with SettingsSyncWatcher(paths1, interval=60, drive_folder="BamboyAI", my_drive_override=fake_mydrive):
+                (paths1.webui / "ui-config.json").write_text('{"txt2img/Steps/value": 28}', encoding="utf-8")
+
+            # Session 2 (fresh Colab runtime): restore must recover all customized settings automatically
+            paths2 = resolve_paths("Forge-Neo", home=base / "session2", repo=REPO_ROOT)
+            paths2.webui.mkdir(parents=True, exist_ok=True)
+            restored = restore_webui_settings(paths2, drive_folder="BamboyAI", my_drive_override=fake_mydrive)
+            self.assertEqual(restored, 3)
+            self.assertEqual(
+                json.loads((paths2.webui / "config.json").read_text(encoding="utf-8"))["sd_vae"],
+                "sdxl_vae.safetensors",
+            )
+            self.assertEqual(
+                json.loads((paths2.webui / "ui-config.json").read_text(encoding="utf-8"))["txt2img/Steps/value"],
+                28,
+            )
+            self.assertIn("masterpiece", (paths2.webui / "styles.csv").read_text(encoding="utf-8"))
+
+            # Verify no redundant copy when unchanged
+            self.assertEqual(backup_webui_settings(paths2, drive_folder="BamboyAI", my_drive_override=fake_mydrive), 0)
+
+    def test_comfy_deps_fingerprint_detects_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "requirements.txt").write_text("einops\n", encoding="utf-8")
+            (root / "custom_nodes" / "nodeA").mkdir(parents=True, exist_ok=True)
+            (root / "custom_nodes" / "nodeA" / "requirements.txt").write_text("scipy\n", encoding="utf-8")
+
+            fp1 = compute_deps_fingerprint(root)
+            fp2 = compute_deps_fingerprint(root)
+            self.assertEqual(fp1, fp2)
+
+            (root / "custom_nodes" / "nodeB").mkdir(parents=True, exist_ok=True)
+            fp3 = compute_deps_fingerprint(root)
+            self.assertNotEqual(fp1, fp3)
+
+    def test_downloader_skips_existing_complete_file(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            existing = dest / "existing_model.safetensors"
+            existing.write_bytes(b"0" * 20480)  # 20 KB, no .aria2 marker
+
+            with mock.patch("core.downloader.subprocess.Popen") as mocked_popen:
+                ok = _download_aria2(
+                    "https://huggingface.co/org/repo/resolve/main/existing_model.safetensors",
+                    dest,
+                    "existing_model.safetensors",
+                )
+                self.assertTrue(ok)
+                mocked_popen.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -30,10 +30,10 @@ Minimalist, modular cloud launcher for 10 Generative AI WebUIs on Google Colab a
 - **Single-clone bootstrap:** Clones this repository once into `.bamboy` and uses local configs, themes, and extension manifests.
 - **Fast runtimes with fallback:** Uses prebuilt PyTorch 2.12.1 + CUDA 13.0 runtimes with automatic `uv`/native venv fallback, `ffmpeg`, `.NET 10 + 8` for SwarmUI, and default SDXL VAE (`sdxl_vae.safetensors`) + core upscalers.
 - **Interactive column-based downloader:** Cell 2 provides clean URL + optional filename rows per model category (`Checkpoints`, `LoRA`, `VAE`, `Text Encoders`, `ControlNet`, `ADetailer`, `Upscalers`, `Embeddings`, `UNET`, `Diffusion Models`, `Extensions`) with `+ Add` and `Remove` controls and a Local / Google Drive target selector.
-- **Automatic Google Drive folders & manual uploads:** Cell 1 creates all component folders under `MyDrive/<Drive_Folder>/` and automatically syncs them into the active WebUI (refreshed again on Launch) so locally uploaded files without public URLs are detected automatically.
+- **Automatic Google Drive folders, manual uploads & persistent settings:** Cell 1 creates all component folders under `MyDrive/<Drive_Folder>/`, persists WebUI settings (`config.json`, `ui-config.json`, `styles.csv`, ComfyUI `user/`, SwarmUI `Data/`, Fooocus `config.txt`) with an automatic 30-second background sync watcher during launch, and skips re-downloading already stored models/VAE/upscalers across sessions.
 - **Optional tokens:** Civitai API key and HuggingFace token are optional and stored in local runtime state (`.bamboy-state/state.json`), never injected into source files.
-- **Safe ComfyUI dependency resolver:** PEP 508 aware, runs `install.py` in per-node directories, preserves pinned PyTorch/CUDA/xFormers wheels, and treats optional node errors as non-fatal warnings.
-- **Managed tunnels:** Cloudflared, Gradio, Pinggy, Ngrok, and Zrok v2.0.12 with thread-safe URL detection and clean shutdown.
+- **Auto-cached ComfyUI dependency resolver:** PEP 508 aware, fingerprints `requirements.txt` and `custom_nodes/` to skip redundant checks automatically, runs `install.py` in per-node directories, preserves pinned PyTorch/CUDA/xFormers wheels, and treats optional node errors as non-fatal warnings.
+- **Self-healing multi-tunnel watchdog:** `Auto` mode runs Cloudflared (primary), Gradio (backup 1), and Pinggy (backup 2) simultaneously against the same local WebUI port. If any single tunnel drops or expires (such as Pinggy's 60-minute limit), only that tunnel auto-reconnects while the WebUI and backup URLs stay live without losing generation state.
 
 ## Google Drive Folder Structure
 
@@ -51,6 +51,7 @@ MyDrive/BamboyAI/
   embeddings/        # Textual inversion embeddings
   unet/              # UNET weights
   diffusion_models/  # Diffusion model weights
+  settings/          # Persistent per-WebUI config, ui-config, styles, workflows
   outputs/           # Generated outputs
   cache/             # WebUI cache
 ```
@@ -58,7 +59,7 @@ MyDrive/BamboyAI/
 ## Notebook Variables & Magics
 
 - **Paths:** `$WebUI`, `$Models`, `$CKPT`, `$LORA`, `$VAE`, `$TE`, `$ControlNet`, `$ADetailer`, `$Upscalers`, `$Embeddings`, `$UNET`, `$CLIP`, `$DiffusionModels`, `$Extensions`, `$WebUI_Output`, `$Download_UI`
-- **Magics:** `%download`, `%clone`, `%storage`, `%list_models`, `%sync_drive`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
+- **Magics:** `%download`, `%clone`, `%storage`, `%list_models`, `%sync_drive`, `%backup_settings`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
 
 ## Project Layout
 

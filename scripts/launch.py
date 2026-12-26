@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import argparse
 import json
 import os
@@ -16,10 +17,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.downloader import log_error, log_info, log_warn
-from core.drive import get_drive_root, refresh_drive_links
+from core.drive import SettingsSyncWatcher, get_drive_root, refresh_drive_links, restore_webui_settings
 from core.encryption import DEFAULT_ENCRYPTION_KEY
 from core.env import activate_python_env, get_python_executable, install_tunnel_binaries
-from core.paths import ensure_tmp_dirs, is_kaggle, load_state, resolve_paths
+from core.paths import ensure_tmp_dirs, get_state_dir, is_kaggle, load_state, resolve_paths
 from core.registry import TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
 
@@ -83,44 +84,74 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
     if selected == "none":
         return None
 
-    manager = TunnelManager(port=port, timeout=30)
+    manager = TunnelManager(
+        port=port,
+        timeout=30,
+        state_file=get_state_dir() / "tunnels.json",
+        auto_restart=True,
+    )
     commands = {
-        "gradio": (f"gradio-tun {port}", "Gradio", r"https://[\w-]+\.gradio\.live"),
-        "cloudflared": (f"cl tunnel --url http://127.0.0.1:{port}", "Cloudflared", r"https://[\w-]+\.trycloudflare\.com"),
-        "pinggy": (f"ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -p 80 -R0:127.0.0.1:{port} a.pinggy.io", "Pinggy", r"https://[\w-]+\.run\.pinggy-free\.link"),
-        "ngrok": (f"ngrok http http://127.0.0.1:{port} --log stdout", "Ngrok", r"https://[\w-]+\.ngrok-free\.[\w.-]+"),
-        "zrok": (f"zrok2 share public http://127.0.0.1:{port} --headless", "Zrok", r"https://[\w-]+\.shares\.zrok\.io"),
+        "cloudflared": (
+            f"cl tunnel --url http://127.0.0.1:{port} --no-autoupdate",
+            "Cloudflared",
+            r"https://[\w-]+\.trycloudflare\.com",
+            "Primary - long session",
+        ),
+        "gradio": (
+            f"gradio-tun {port}",
+            "Gradio",
+            r"https://[\w-]+\.gradio\.live",
+            "Backup 1 - long session",
+        ),
+        "pinggy": (
+            f"ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -p 80 -R0:127.0.0.1:{port} a.pinggy.io",
+            "Pinggy",
+            r"https://[\w-]+\.run\.pinggy-free\.link",
+            "Backup 2 - auto-renews",
+        ),
+        "ngrok": (
+            f"ngrok http http://127.0.0.1:{port} --log stdout",
+            "Ngrok",
+            r"https://[\w-]+\.ngrok-free\.[\w.-]+",
+            "Authenticated",
+        ),
+        "zrok": (
+            f"zrok2 share public http://127.0.0.1:{port} --headless",
+            "Zrok",
+            r"https://[\w-]+\.shares\.zrok\.io",
+            "Authenticated",
+        ),
     }
 
     if selected == "auto":
         for key in ("cloudflared", "gradio", "pinggy"):
-            cmd, name, pattern = commands[key]
-            manager.add_tunnel(command=cmd, name=name, pattern=pattern)
+            cmd, name, pattern, note = commands[key]
+            manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
         return manager
 
     if selected == "ngrok":
         if not _configure_ngrok(token):
             return None
-        cmd, name, pattern = commands["ngrok"]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern)
+        cmd, name, pattern, note = commands["ngrok"]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
         return manager
 
     if selected in ("zrok", "zrok2"):
         if not _configure_zrok(token):
             return None
-        cmd, name, pattern = commands["zrok"]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern)
+        cmd, name, pattern, note = commands["zrok"]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
         return manager
 
     if selected in commands:
-        cmd, name, pattern = commands[selected]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern)
+        cmd, name, pattern, note = commands[selected]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
         return manager
 
     log_warn(f"Unknown tunnel '{mode}'; falling back to auto.")
     for key in ("cloudflared", "gradio", "pinggy"):
-        cmd, name, pattern = commands[key]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern)
+        cmd, name, pattern, note = commands[key]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
     return manager
 
 
@@ -217,10 +248,12 @@ def run_launch(args: argparse.Namespace) -> int:
     ensure_tmp_dirs()
     _clean_checkpoints(paths.webui)
 
-    if state.get("gdrive") or get_drive_root() is not None:
+    drive_active = bool(state.get("gdrive") or get_drive_root() is not None)
+    if drive_active:
         linked = refresh_drive_links(paths)
-        if linked:
-            log_info(f"Synced {linked} direct model file(s) from Google Drive")
+        restored = restore_webui_settings(paths)
+        if linked or restored:
+            log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
 
     spec = WEBUI_REGISTRY[ui]
     python_exe = get_python_executable(ui)
@@ -300,10 +333,12 @@ def run_launch(args: argparse.Namespace) -> int:
                     pass
 
     try:
-        if tunnel_mgr is not None:
-            with tunnel_mgr:
-                return _run_streamed()
-        return _run_streamed()
+        with ExitStack() as stack:
+            if drive_active:
+                stack.enter_context(SettingsSyncWatcher(paths, interval=30))
+            if tunnel_mgr is not None:
+                stack.enter_context(tunnel_mgr)
+            return _run_streamed()
     except KeyboardInterrupt:
         print("\n[INFO] WebUI stopped.")
         return 0

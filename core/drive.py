@@ -1,9 +1,10 @@
-"""Google Drive mounting, full component folder provisioning, and WebUI symlink sync."""
+"""Google Drive mounting, component folders, model symlinks, and persistent WebUI settings."""
 
 from __future__ import annotations
 
 from pathlib import Path
 import shutil
+from threading import Event, Thread
 
 from core.downloader import log_info, log_ok, log_warn
 from core.paths import WorkspacePaths, is_colab, load_state
@@ -32,6 +33,18 @@ DIR_SYMLINK_CATEGORIES: frozenset[str] = frozenset({"checkpoints", "loras", "emb
 FILE_SYMLINK_CATEGORIES: frozenset[str] = frozenset(
     {"vae", "text_encoders", "controlnet", "adetailer", "upscalers", "unet", "diffusion_models"}
 )
+
+# Settings files/directories persisted per WebUI family under MyDrive/<Drive_Folder>/settings/<ui>/
+SETTINGS_FILES_BY_FAMILY: dict[str, tuple[str, ...]] = {
+    "a1111_forge": ("config.json", "ui-config.json", "styles.csv"),
+    "sdnext": ("config.json", "ui-config.json", "styles.csv"),
+    "fooocus": ("config.txt",),
+}
+
+SETTINGS_DIRS_BY_FAMILY: dict[str, tuple[str, ...]] = {
+    "comfyui": ("user",),
+    "swarmui": ("Data",),
+}
 
 
 def mount_drive(force_remount: bool = False) -> Path | None:
@@ -114,7 +127,6 @@ def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
     source_dir.mkdir(parents=True, exist_ok=True)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Remove stale broken symlinks that previously pointed into source_dir
     for existing in list(target_dir.iterdir()):
         if existing.is_symlink() and not existing.exists():
             existing.unlink(missing_ok=True)
@@ -137,6 +149,133 @@ def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
         link_path.symlink_to(item)
         linked += 1
     return linked
+
+
+def get_settings_drive_dir(
+    paths: WorkspacePaths,
+    drive_folder: str | None = None,
+    my_drive_override: Path | None = None,
+) -> Path | None:
+    drive_root = get_drive_root(drive_folder=drive_folder, my_drive_override=my_drive_override)
+    if drive_root is None:
+        return None
+    ui_key = WEBUI_REGISTRY[paths.ui]["config_dir"]
+    return drive_root / "settings" / ui_key
+
+
+def restore_webui_settings(
+    paths: WorkspacePaths,
+    drive_folder: str | None = None,
+    my_drive_override: Path | None = None,
+) -> int:
+    """Restore or bind persistent WebUI settings (config, ui-config, styles, workflows) from Drive."""
+    settings_dir = get_settings_drive_dir(
+        paths, drive_folder=drive_folder, my_drive_override=my_drive_override
+    )
+    if settings_dir is None:
+        return 0
+    settings_dir.mkdir(parents=True, exist_ok=True)
+
+    family = WEBUI_REGISTRY[paths.ui]["family"]
+    restored = 0
+
+    for rel_dir in SETTINGS_DIRS_BY_FAMILY.get(family, ()):
+        local_dir = paths.webui / rel_dir
+        drive_dir = settings_dir / rel_dir
+        _safe_symlink_dir(local_dir, drive_dir, replace_existing=True)
+        restored += 1
+
+    for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
+        local_file = paths.webui / filename
+        drive_file = settings_dir / filename
+        if drive_file.exists() and drive_file.stat().st_size > 0:
+            shutil.copy2(drive_file, local_file)
+            restored += 1
+        elif local_file.exists() and local_file.stat().st_size > 0:
+            shutil.copy2(local_file, drive_file)
+
+    return restored
+
+
+def backup_webui_settings(
+    paths: WorkspacePaths,
+    drive_folder: str | None = None,
+    my_drive_override: Path | None = None,
+) -> int:
+    """Copy updated local WebUI settings files back to Google Drive safely."""
+    settings_dir = get_settings_drive_dir(
+        paths, drive_folder=drive_folder, my_drive_override=my_drive_override
+    )
+    if settings_dir is None:
+        return 0
+    settings_dir.mkdir(parents=True, exist_ok=True)
+
+    family = WEBUI_REGISTRY[paths.ui]["family"]
+    saved = 0
+    for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
+        local_file = paths.webui / filename
+        drive_file = settings_dir / filename
+        if not local_file.exists() or local_file.stat().st_size == 0:
+            continue
+        if local_file.is_symlink():
+            try:
+                if local_file.resolve() == drive_file.resolve():
+                    continue
+            except OSError:
+                pass
+        try:
+            if (
+                not drive_file.exists()
+                or local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5
+                or local_file.stat().st_size != drive_file.stat().st_size
+            ):
+                shutil.copy2(local_file, drive_file)
+                saved += 1
+        except OSError:
+            pass
+    return saved
+
+
+class SettingsSyncWatcher:
+    """Background daemon that periodically backs up WebUI settings files to Google Drive."""
+
+    def __init__(
+        self,
+        paths: WorkspacePaths,
+        interval: int = 30,
+        drive_folder: str | None = None,
+        my_drive_override: Path | None = None,
+    ) -> None:
+        self.paths = paths
+        self.interval = max(5, interval)
+        self.drive_folder = drive_folder
+        self.my_drive_override = my_drive_override
+        self._stop = Event()
+        self._thread: Thread | None = None
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval):
+            backup_webui_settings(
+                self.paths,
+                drive_folder=self.drive_folder,
+                my_drive_override=self.my_drive_override,
+            )
+
+    def __enter__(self) -> "SettingsSyncWatcher":
+        self._stop.clear()
+        self._thread = Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+        backup_webui_settings(
+            self.paths,
+            drive_folder=self.drive_folder,
+            my_drive_override=self.my_drive_override,
+        )
 
 
 def refresh_drive_links(
@@ -171,7 +310,7 @@ def sync_google_drive(
     custom_links: dict[str, tuple[str | Path, str]] | None = None,
     my_drive_override: Path | None = None,
 ) -> Path | None:
-    """Create all Drive component folders and link them into the active WebUI."""
+    """Create all Drive component folders, link models/outputs/cache, and restore WebUI settings."""
     my_drive = my_drive_override or mount_drive()
     if my_drive is None:
         return None
@@ -180,11 +319,11 @@ def sync_google_drive(
     drive_root.mkdir(parents=True, exist_ok=True)
     log_info(f"Syncing Drive folder: {drive_root}")
 
-    # Ensure every download component folder exists in Drive for manual uploads
     for folder_name in DRIVE_MODEL_FOLDERS:
         (drive_root / folder_name).mkdir(parents=True, exist_ok=True)
 
     linked_files = refresh_drive_links(paths, drive_folder=drive_folder, my_drive_override=my_drive)
+    restored_cfg = restore_webui_settings(paths, drive_folder=drive_folder, my_drive_override=my_drive)
 
     if custom_links:
         for folder_name, (target_parent, link_name) in custom_links.items():
@@ -206,5 +345,8 @@ def sync_google_drive(
     if spec.get("has_cache", False):
         _safe_symlink_dir(paths.webui / "cache", drive_root / "cache", replace_existing=True)
 
-    log_ok(f"Google Drive linked ({drive_root}, {linked_files} direct file link(s))")
+    log_ok(
+        f"Google Drive linked ({drive_root}, {linked_files} file link(s), "
+        f"{restored_cfg} settings item(s) synced)"
+    )
     return drive_root
