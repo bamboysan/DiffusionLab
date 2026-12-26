@@ -19,7 +19,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core import PROJECT_NAME, REPO_SLUG
-from core.downloader import CivitaiClient, _download_aria2, classify_url, download_url, parse_download_spec
+from core.downloader import (
+    CivitaiClient,
+    _download_aria2,
+    _extract_cd_filename,
+    _normalize_git_tokens,
+    classify_url,
+    download_url,
+    parse_download_spec,
+)
 from core.drive import (
     DRIVE_MODEL_FOLDERS,
     SettingsSyncWatcher,
@@ -28,6 +36,7 @@ from core.drive import (
     restore_webui_settings,
     sync_google_drive,
 )
+from core.encryption import PreviewEncryptor
 from core.env import build_webui_subprocess_env
 from core.gradio_tunnel import GradioTunnel
 from core.paths import get_colab_secret, get_tokens, resolve_paths
@@ -42,7 +51,12 @@ from scripts.download_models import (
     load_preset,
     parse_url_entries,
 )
-from scripts.launch import LEGACY_TORCH_LOAD_UIS, build_launch_command, parse_args as parse_launch_args
+from scripts.launch import (
+    LEGACY_TORCH_LOAD_UIS,
+    _build_tunnel_manager,
+    build_launch_command,
+    parse_args as parse_launch_args,
+)
 from scripts.setup import parse_args as parse_setup_args
 
 EMOJI_PATTERN = re.compile(
@@ -614,6 +628,44 @@ class ProjectIntegrityTests(unittest.TestCase):
             for name, lineno in imported.items():
                 if not name.startswith("_"):
                     self.assertIn(name, used, msg=f"Unused import '{name}' in {py.relative_to(REPO_ROOT)}:{lineno}")
+
+    def test_content_disposition_and_github_tree_url_normalization(self) -> None:
+        self.assertEqual(
+            _extract_cd_filename('attachment; filename="my_model.safetensors"'),
+            "my_model.safetensors",
+        )
+        self.assertEqual(
+            _extract_cd_filename("attachment; filename*=UTF-8''my%20model%20v2.safetensors"),
+            "my model v2.safetensors",
+        )
+        self.assertEqual(
+            _normalize_git_tokens(["https://github.com/owner/repo/tree/dev"]),
+            ["-b", "dev", "https://github.com/owner/repo"],
+        )
+
+    def test_ngrok_and_zrok_require_valid_token(self) -> None:
+        self.assertIsNone(_build_tunnel_manager(7860, "ngrok", ""))
+        self.assertIsNone(_build_tunnel_manager(7860, "zrok", ""))
+        self.assertIsNone(_build_tunnel_manager(7860, "none", ""))
+        self.assertIsNotNone(_build_tunnel_manager(7860, "auto", ""))
+
+    def test_encryption_preserves_metadata_across_rgb_conversion(self) -> None:
+        import io
+        from PIL import Image, PngImagePlugin
+
+        buf = io.BytesIO()
+        img = Image.new("RGB", (8, 8), color=(10, 20, 30))
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text("parameters", "masterpiece, best quality")
+        img.save(buf, format="PNG", pnginfo=meta)
+        buf.seek(0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "enc.png"
+            PreviewEncryptor().save(buf, out_path)
+            with Image.open(out_path) as enc:
+                self.assertEqual(enc.info.get("Encrypt"), "pixel_shuffle_3")
+                self.assertTrue(enc.info.get("parameters", "").startswith("ENC:"))
 
 
 if __name__ == "__main__":

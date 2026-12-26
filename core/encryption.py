@@ -62,13 +62,13 @@ class PreviewEncryptor:
 
     def save(self, source: Any, output_path: Path) -> None:
         img = Image.open(source)
+        info = dict(img.info or {})
         if img.format != "PNG" or img.mode != "RGBA":
             rgba = Image.new("RGBA", img.size)
             rgba.paste(img)
             img.close()
             img = rgba
 
-        info = img.info or {}
         if info.get("Encrypt") == "pixel_shuffle_3":
             img.save(output_path, format="PNG")
             img.close()

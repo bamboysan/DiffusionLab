@@ -75,7 +75,10 @@ def _configure_ngrok(token: str) -> bool:
         except Exception:
             current = None
     if current != token:
-        subprocess.run(["ngrok", "config", "add-authtoken", token], check=False)
+        proc = subprocess.run(["ngrok", "config", "add-authtoken", token], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            log_error(f"Ngrok authentication failed: {proc.stderr.strip() or proc.stdout.strip()}")
+            return False
     return True
 
 
@@ -92,8 +95,11 @@ def _configure_zrok(token: str) -> bool:
             current = None
     if current != token:
         if env_file.exists():
-            subprocess.run(["zrok2", "disable"], check=False)
-        subprocess.run(["zrok2", "enable", token], check=False)
+            subprocess.run(["zrok2", "disable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        proc = subprocess.run(["zrok2", "enable", token], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            log_error(f"Zrok enable failed (check token): {proc.stderr.strip() or proc.stdout.strip()}")
+            return False
     return True
 
 
@@ -325,7 +331,11 @@ def run_launch(args: argparse.Namespace) -> int:
         port=port,
     )
 
-    tunnel_mgr = _build_tunnel_manager(port=port, mode=args.tunnel, token=args.token.strip())
+    tunnel_mode = (args.tunnel or "auto").strip().lower()
+    tunnel_mgr = _build_tunnel_manager(port=port, mode=tunnel_mode, token=args.token.strip())
+    if tunnel_mode != "none" and tunnel_mgr is None:
+        log_error("Tunnel initialization failed; aborting launch so the WebUI is not stranded unreachable.")
+        return 1
     hw_label = "CPU" if cpu_mode else (gpu_info or "GPU")
     log_info(f"Launching {ui} on port {port} ({hw_label})")
     log_info(f"Command: {cmd}")

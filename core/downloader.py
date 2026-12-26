@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
@@ -446,6 +446,34 @@ def _resolve_source(url: str, filename: str | None) -> tuple[str | None, Civitai
     return url, None, filename
 
 
+def _extract_cd_filename(content_disposition: str | None) -> str | None:
+    if not content_disposition:
+        return None
+    m_star = re.search(r"filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)", content_disposition)
+    if m_star:
+        name = Path(unquote(m_star.group(1).strip().strip('"\''))).name
+        if name:
+            return name
+    m_plain = re.search(r'filename\s*=\s*"?([^";\r\n]+)"?', content_disposition)
+    if m_plain:
+        name = Path(m_plain.group(1).strip()).name
+        if name:
+            return name
+    return None
+
+
+def _normalize_git_tokens(tokens: list[str]) -> list[str]:
+    """Convert GitHub browser /tree/<branch> URLs into valid '-b <branch> <repo_url>' args."""
+    out: list[str] = []
+    for tok in tokens:
+        m = re.match(r"^(https?://github\.com/[^/\s]+/[^/\s]+)/tree/([^/\s#?]+)", tok)
+        if m and "-b" not in tokens and "--branch" not in tokens:
+            out.extend(["-b", m.group(2), m.group(1)])
+        else:
+            out.append(tok)
+    return out
+
+
 def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
     resolved_url, client, final_name = _resolve_source(url, filename)
     if not resolved_url:
@@ -489,6 +517,14 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                 if resp.status_code == 404:
                     log_error(f"Civitai file not found (HTTP 404): {resolved_url}")
                     return False
+                if not final_name:
+                    cd_name = _extract_cd_filename(resp.headers.get("Content-Disposition"))
+                    if cd_name:
+                        final_name = cd_name
+                        existing_cd = dest_dir / final_name
+                        if existing_cd.is_file() and existing_cd.stat().st_size >= 1024 and not (dest_dir / f"{final_name}.aria2").exists():
+                            print(f"[SKIP] Already exists: {existing_cd}")
+                            return True
                 if resp.url and resp.url != resolved_url:
                     resolved_url = resp.url
                 elif civitai_key:
@@ -763,7 +799,7 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
     for entry in entries:
         if entry.startswith("git clone "):
             entry = entry[len("git clone "):].strip()
-        tokens = shlex.split(entry)
+        tokens = _normalize_git_tokens(shlex.split(entry))
         if not tokens:
             continue
 
@@ -778,9 +814,11 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
             folder_name = Path(urlparse(repo_url).path).name.removesuffix(".git")
 
         dest_path = work_dir / folder_name
-        if dest_path.exists() and (dest_path / ".git").exists():
-            print(f"[SKIP] {folder_name} (already cloned)")
-            continue
+        if dest_path.exists():
+            if (dest_path / ".git").exists():
+                print(f"[SKIP] {folder_name} (already cloned)")
+                continue
+            shutil.rmtree(dest_path, ignore_errors=True)
 
         cmd = ["git", "clone"]
         if shallow and "--depth" not in tokens:

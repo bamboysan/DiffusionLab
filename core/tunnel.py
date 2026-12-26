@@ -207,6 +207,9 @@ class TunnelManager:
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if self._windows else 0,
                 )
                 with self.proc_lock:
+                    if self.stop_event.is_set():
+                        proc.terminate()
+                        break
                     self.processes[name] = proc
 
                 extracted = False
@@ -296,8 +299,12 @@ class TunnelManager:
 
         active_names = {name for name, _ in collected}
         missing = [t["name"] for t in self.tunnel_list if t["name"] not in active_names]
+        timed_out = (time.monotonic() - start) >= self.timeout
         if missing and not self.stop_event.is_set():
-            print(f"{YELLOW}[WARN]{RESET} Tunnel timeout: {', '.join(missing)} (logs: {self.log_dir})", flush=True)
+            if timed_out:
+                print(f"{YELLOW}[WARN]{RESET} Tunnel timeout: {', '.join(missing)} (logs: {self.log_dir})", flush=True)
+            else:
+                print(f"[INFO] Connecting in background: {', '.join(missing)}", flush=True)
 
         self.printed.set()
 
