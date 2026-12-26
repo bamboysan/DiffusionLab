@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import importlib
 from importlib.metadata import PackageNotFoundError, distribution
+import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -36,6 +38,24 @@ def _normalize_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower().strip()
 
 
+def _eval_fallback_marker(marker_expr: str) -> bool:
+    """Evaluate common PEP 508 platform markers when `packaging` is not installed."""
+    env = {
+        "sys_platform": sys.platform,
+        "os_name": os.name,
+        "platform_system": platform.system(),
+    }
+    m = re.match(
+        r"^\s*(sys_platform|os_name|platform_system)\s*(==|!=)\s*['\"]([^'\"]+)['\"]\s*$",
+        marker_expr,
+    )
+    if not m:
+        return True
+    var, op, expected = m.groups()
+    actual = env[var]
+    return (actual == expected) if op == "==" else (actual != expected)
+
+
 def parse_requirement_line(raw_line: str) -> dict[str, str | bool | None]:
     """Parse a single requirements.txt line safely, handling PEP 508 markers and git URLs."""
     line = _strip_comment(raw_line)
@@ -61,7 +81,10 @@ def parse_requirement_line(raw_line: str) -> dict[str, str | bool | None]:
             "specifier": str(req.specifier),
         }
     except Exception:
-        base = line.split(";", 1)[0].strip()
+        parts = line.split(";", 1)
+        if len(parts) == 2 and not _eval_fallback_marker(parts[1]):
+            return {"kind": "skip", "raw": line}
+        base = parts[0].strip()
         base = re.sub(r"\[[^\]]+\]", "", base)
         match = re.match(r"^([A-Za-z0-9_.-]+)(.*)$", base)
         if not match:
