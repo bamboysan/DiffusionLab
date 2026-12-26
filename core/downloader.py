@@ -341,11 +341,15 @@ class CivitaiClient:
     def _resize_preview(raw_bytes: bytes, max_dim: int = 512) -> io.BytesIO:
         from PIL import Image
 
-        img = Image.open(io.BytesIO(raw_bytes))
-        w, h = img.size
-        target = (max_dim, max(1, int(h * max_dim / w))) if w > h else (max(1, int(w * max_dim / h)), max_dim)
         out = io.BytesIO()
-        img.resize(target, Image.LANCZOS).save(out, format="PNG")
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            w, h = img.size
+            target = (max_dim, max(1, int(h * max_dim / w))) if w > h else (max(1, int(w * max_dim / h)), max_dim)
+            resized = img.resize(target, Image.Resampling.LANCZOS)
+            try:
+                resized.save(out, format="PNG")
+            finally:
+                resized.close()
         out.seek(0)
         return out
 

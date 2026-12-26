@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -37,7 +38,7 @@ PROGRESS_LINE_RE = re.compile(r"(?:\b\d{1,3}%\|.*\||(?:\d+/\d+)\s*\[.*?(?:it/s|s
 
 def should_emit_console_line(
     line: str,
-    state: dict[str, object],
+    state: dict[str, Any],
     now: float | None = None,
     progress_interval: float = 1.5,
     max_duplicate_repeats: int = 3,
@@ -49,14 +50,14 @@ def should_emit_console_line(
 
     ts = time.monotonic() if now is None else now
     if PROGRESS_LINE_RE.search(stripped) and "100%" not in stripped:
-        last_prog = float(state.get("last_progress_ts", -999.0))  # type: ignore[arg-type]
+        last_prog = float(state.get("last_progress_ts", -999.0))
         if (ts - last_prog) < progress_interval:
             return False
         state["last_progress_ts"] = ts
         return True
 
     if stripped == state.get("last_line"):
-        repeats = int(state.get("repeat_count", 1)) + 1  # type: ignore[arg-type]
+        repeats = int(state.get("repeat_count", 1)) + 1
         state["repeat_count"] = repeats
         return repeats <= max_duplicate_repeats
 
@@ -573,9 +574,9 @@ def run_launch(args: argparse.Namespace) -> int:
         if os.name != "nt":
             popen_kwargs["start_new_session"] = True
         else:
-            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
-        filter_state: dict[str, object] = {}
+        filter_state: dict[str, Any] = {}
         log_mode = "a" if append_log else "w"
         proc = subprocess.Popen(cmd, **popen_kwargs)
         try:

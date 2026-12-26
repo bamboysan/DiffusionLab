@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -11,6 +12,8 @@ import threading
 import time
 import unittest
 from unittest import mock
+
+from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -235,6 +238,16 @@ class DownloaderTests(unittest.TestCase):
             url="https://civitai.com/api/download/models/200?fp=fp16&type=Model",
         )
         self.assertEqual(c2.filename, "model_fp16.safetensors")
+
+        raw_img = io.BytesIO()
+        src_img = Image.new("RGB", (800, 400), color=(40, 80, 120))
+        try:
+            src_img.save(raw_img, format="PNG")
+        finally:
+            src_img.close()
+        resized_buf = CivitaiClient._resize_preview(raw_img.getvalue(), max_dim=256)
+        with Image.open(resized_buf) as out_img:
+            self.assertEqual(out_img.size, (256, 128))
 
     def test_content_disposition_and_github_tree_url_normalization(self) -> None:
         self.assertEqual(

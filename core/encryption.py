@@ -61,8 +61,10 @@ class PreviewEncryptor:
         return arr
 
     def save(self, source: Any, output_path: Path) -> None:
-        img = Image.open(source)
-        info = dict(img.info or {})
+        img: Image.Image = Image.open(source)
+        info: dict[str, Any] = {
+            k: v for k, v in (img.info or {}).items() if isinstance(k, str)
+        }
         if img.format != "PNG" or img.mode != "RGBA":
             rgba = Image.new("RGBA", img.size)
             rgba.paste(img)

@@ -257,7 +257,7 @@ class TunnelManager:
                     "bufsize": 1,
                 }
                 if self._windows:
-                    popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 else:
                     popen_kwargs["start_new_session"] = True
                 proc = subprocess.Popen(cmd, **popen_kwargs)
@@ -476,10 +476,12 @@ class TunnelManager:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     if self._windows:
-                        try:
-                            proc.send_signal(signal.CTRL_BREAK_EVENT)
-                        except Exception:
-                            pass
+                        ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+                        if ctrl_break is not None:
+                            try:
+                                proc.send_signal(ctrl_break)
+                            except Exception:
+                                pass
                         proc.kill()
                     else:
                         try:
