@@ -1,0 +1,316 @@
+"""Unified installer for Bamboy Generative AI Web UI (Colab and Kaggle)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from core import PROJECT_NAME, __version__
+from core.downloader import (
+    clone_repo,
+    download_file,
+    log_error,
+    log_info,
+    log_ok,
+    log_warn,
+    register_download_magics,
+)
+from core.drive import sync_google_drive
+from core.env import (
+    ensure_system_packages,
+    install_dotnet_for_swarm,
+    install_python_env,
+    install_tunnel_binaries,
+)
+from core.paths import (
+    WorkspacePaths,
+    ensure_tmp_dirs,
+    export_paths_to_ipython,
+    get_home_dir,
+    is_kaggle,
+    resolve_paths,
+    save_state,
+)
+from core.registry import (
+    ADETAILER_BASE_MODELS,
+    BASE_UPSCALERS,
+    EMBEDDINGS_XL_ZIP,
+    FACERESTORE_MODELS,
+    SDXL_VAE_URL,
+    TMP_DIR,
+    WEBUI_ORDER,
+    WEBUI_REGISTRY,
+    resolve_webui_name,
+)
+from core.utils import register_utility_magics
+
+
+def _install_startup_hook() -> None:
+    startup_dir = Path.home() / ".ipython" / "profile_default" / "startup"
+    startup_dir.mkdir(parents=True, exist_ok=True)
+    src = REPO_ROOT / "scripts" / "startup.py"
+    dst = startup_dir / "00-bamboy.py"
+    if src.exists():
+        shutil.copy2(src, dst)
+
+
+def _setup_symlinks(paths: WorkspacePaths) -> None:
+    ensure_tmp_dirs()
+    home_tmp = paths.home / "tmp"
+    if home_tmp.is_symlink() or home_tmp.exists():
+        if home_tmp.is_symlink():
+            home_tmp.unlink()
+    if not home_tmp.exists():
+        try:
+            home_tmp.symlink_to(TMP_DIR, target_is_directory=True)
+        except OSError:
+            pass
+
+    spec = WEBUI_REGISTRY[paths.ui]
+    for tmp_sub, rel_target in spec.get("tmp_links", ()):
+        source = TMP_DIR / tmp_sub
+        source.mkdir(parents=True, exist_ok=True)
+        link = paths.models / rel_target
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            link.unlink()
+        elif link.exists() and link.is_dir():
+            if not any(link.iterdir()):
+                link.rmdir()
+            else:
+                continue
+        link.symlink_to(source, target_is_directory=True)
+
+
+def _apply_webui_configs(paths: WorkspacePaths) -> None:
+    spec = WEBUI_REGISTRY[paths.ui]
+    shared_dir = REPO_ROOT / "config" / "shared"
+    ui_cfg_dir = REPO_ROOT / "config" / spec["config_dir"]
+
+    if spec["family"] == "a1111_forge":
+        theme_src = shared_dir / "Bamboy_minimal.json"
+        theme_dst = paths.webui / "tmp" / "gradio_themes" / "Bamboy_minimal.json"
+        if theme_src.exists():
+            theme_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(theme_src, theme_dst)
+
+        css_src = shared_dir / "user.css"
+        if css_src.exists():
+            shutil.copy2(css_src, paths.webui / "user.css")
+
+        ui_config = ui_cfg_dir / "config.json"
+        shared_config = shared_dir / "config.json"
+        target_config = paths.webui / "config.json"
+        if not target_config.exists():
+            if ui_config.exists():
+                shutil.copy2(ui_config, target_config)
+            elif spec.get("use_shared_config", True) and shared_config.exists():
+                shutil.copy2(shared_config, target_config)
+
+
+def _install_extensions(paths: WorkspacePaths) -> None:
+    spec = WEBUI_REGISTRY[paths.ui]
+    ui_cfg_dir = REPO_ROOT / "config" / spec["config_dir"]
+
+    if paths.ui == "ComfyUI":
+        manifest = ui_cfg_dir / "custom_nodes.txt"
+        if manifest.exists():
+            log_info("Installing ComfyUI custom nodes")
+            clone_repo(manifest, cwd=paths.extensions)
+    else:
+        manifest = ui_cfg_dir / "extensions.txt"
+        if manifest.exists():
+            log_info(f"Installing {paths.ui} extensions")
+            clone_repo(manifest, cwd=paths.extensions)
+        if is_kaggle() and spec["family"] == "a1111_forge":
+            clone_repo("https://github.com/gutris1/sd-image-encryption", cwd=paths.extensions)
+
+
+def _install_upscalers(paths: WorkspacePaths) -> None:
+    log_info("Downloading base upscalers")
+    paths.upscalers.mkdir(parents=True, exist_ok=True)
+    for url in BASE_UPSCALERS:
+        filename = Path(url).name
+        if (paths.upscalers / filename).exists():
+            continue
+        download_file(f"{url} {paths.upscalers} {filename}")
+
+
+def _install_base_assets(paths: WorkspacePaths) -> None:
+    log_info("Downloading base VAE and embeddings")
+    vae_url, vae_name = SDXL_VAE_URL
+    if not (paths.vae / vae_name).exists():
+        download_file(f"{vae_url} {paths.vae} {vae_name}")
+
+    emb_zip = TMP_DIR / "embeddingsXL.zip"
+    if not any(paths.embeddings.glob("*.safetensors")) and not any(paths.embeddings.glob("*.pt")):
+        if download_file(f"{EMBEDDINGS_XL_ZIP} {TMP_DIR} embeddingsXL.zip"):
+            subprocess.run(
+                ["unzip", "-qo", str(emb_zip), "-d", str(paths.embeddings)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            emb_zip.unlink(missing_ok=True)
+
+    if paths.ui == "ComfyUI" and paths.facerestore is not None:
+        paths.facerestore.mkdir(parents=True, exist_ok=True)
+        for url in FACERESTORE_MODELS:
+            fname = Path(url).name
+            if not (paths.facerestore / fname).exists():
+                download_file(f"{url} {paths.facerestore} {fname}")
+
+    if paths.adetailer is not None and WEBUI_REGISTRY[paths.ui]["family"] == "a1111_forge":
+        paths.adetailer.mkdir(parents=True, exist_ok=True)
+        for url in ADETAILER_BASE_MODELS:
+            fname = Path(url).name
+            if not (paths.adetailer / fname).exists():
+                download_file(f"{url} {paths.adetailer} {fname}")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=f"{PROJECT_NAME} Installer v{__version__}")
+    parser.add_argument(
+        "--webui",
+        required=True,
+        help=f"Target WebUI ({', '.join(WEBUI_ORDER)})",
+    )
+    parser.add_argument("--civitai-key", "--civitai_key", dest="civitai_key", default="", help="Optional Civitai API key")
+    parser.add_argument("--hf-token", "--hf_read_token", dest="hf_token", default="", help="Optional HuggingFace read token")
+    parser.add_argument("--gdrive", action="store_true", help="Mount and sync Google Drive folders")
+    parser.add_argument("--drive-folder", default="BamboyAI", help="Folder name inside Google Drive MyDrive")
+    parser.add_argument("--no-extensions", action="store_true", help="Skip installing default extensions/custom nodes")
+    parser.add_argument("--no-upscalers", action="store_true", help="Skip downloading default upscalers")
+    parser.add_argument("--no-base-assets", action="store_true", help="Skip downloading SDXL VAE, embeddings, and base ADetailer models")
+    parser.add_argument("--native-env", action="store_true", help="Use native uv/venv instead of prebuilt Python runtime archive")
+    parser.add_argument("--keep-output", action="store_true", help="Keep full installer log instead of clearing notebook cell")
+    args, _ = parser.parse_known_args(argv)
+    return args
+
+
+def run_setup(args: argparse.Namespace) -> int:
+    ui = resolve_webui_name(args.webui)
+    if ui is None:
+        log_error(f"Invalid WebUI '{args.webui}'. Available: {', '.join(WEBUI_ORDER)}")
+        return 1
+
+    civitai_key = (args.civitai_key or "").strip()
+    hf_token = (args.hf_token or "").strip()
+
+    if civitai_key and (re.search(r"\s+", civitai_key) or len(civitai_key) < 32):
+        log_warn("Civitai API key format looks invalid; ignoring key.")
+        civitai_key = ""
+    if hf_token and re.search(r"\s+", hf_token):
+        log_warn("HuggingFace token contains whitespace; ignoring token.")
+        hf_token = ""
+
+    if civitai_key:
+        os.environ["CIVITAI_API_KEY"] = civitai_key
+    if hf_token:
+        os.environ["HF_TOKEN"] = hf_token
+
+    os.environ["BAMBOY_REPO_DIR"] = str(REPO_ROOT)
+
+    save_state(
+        {
+            "ui": ui,
+            "repo_dir": str(REPO_ROOT),
+            "civitai_key": civitai_key,
+            "hf_token": hf_token,
+            "gdrive": bool(args.gdrive),
+            "drive_folder": args.drive_folder,
+        }
+    )
+
+    log_info(f"{PROJECT_NAME} v{__version__} -- Setting up {ui}")
+    _install_startup_hook()
+    ensure_system_packages()
+
+    if not install_python_env(ui, native_fallback=args.native_env):
+        return 1
+
+    paths = resolve_paths(ui)
+    spec = WEBUI_REGISTRY[ui]
+
+    if paths.webui.exists() and (paths.webui / ".git").exists():
+        log_info(f"Updating existing {ui} repository")
+        subprocess.run(
+            ["git", "-C", str(paths.webui), "pull", "--ff-only", "origin", spec["branch"]],
+            check=False,
+        )
+    else:
+        log_info(f"Cloning {ui} ({spec['branch']})")
+        clone_cmd = f"-b {spec['branch']} {spec['repo']} {spec['dir_name']}"
+        if not clone_repo(clone_cmd, cwd=paths.home, shallow=True):
+            log_error(f"Failed to clone {ui} repository.")
+            return 1
+
+    paths.ensure_dirs()
+    _setup_symlinks(paths)
+    _apply_webui_configs(paths)
+
+    if spec.get("needs_dotnet"):
+        install_dotnet_for_swarm(paths.webui)
+
+    install_tunnel_binaries(REPO_ROOT)
+
+    if not args.no_base_assets:
+        _install_base_assets(paths)
+
+    if not args.no_upscalers:
+        _install_upscalers(paths)
+
+    if not args.no_extensions:
+        _install_extensions(paths)
+
+    if args.gdrive:
+        custom_links = None
+        raw_custom = os.environ.get("BAMBOY_CUSTOM_LINKS")
+        if raw_custom:
+            try:
+                custom_links = json.loads(raw_custom)
+            except Exception:
+                log_warn("Could not parse BAMBOY_CUSTOM_LINKS JSON; skipping custom links.")
+        sync_google_drive(paths, drive_folder=args.drive_folder, custom_links=custom_links)
+
+    export_paths_to_ipython(ui)
+    register_download_magics()
+    register_utility_magics()
+
+    if not args.keep_output:
+        try:
+            from IPython.display import clear_output
+
+            clear_output(wait=True)
+        except Exception:
+            pass
+
+    print(f"--- {PROJECT_NAME} Ready ---")
+    print(f"WebUI        : {ui} ({spec['branch']})")
+    print(f"Directory    : {paths.webui}")
+    print(f"Default Port : {spec['port']}")
+    print(f"Default Args : {spec['default_args']}")
+    print(f"Google Drive : {'Enabled (' + args.drive_folder + ')' if args.gdrive else 'Disabled'}")
+    print("Paths        : $CKPT  $LORA  $VAE  $TE  $ControlNet  $ADetailer  $Upscalers  $Embeddings")
+    print("----------------------------")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    rc = run_setup(parse_args(argv))
+    if rc != 0:
+        sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()

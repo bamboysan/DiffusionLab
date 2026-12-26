@@ -1,0 +1,5 @@
+# Lightweight non-conflicting extensions for SD.Next (ControlNet and Detailer are built-in)
+https://github.com/DominikDoom/a1111-sd-webui-tagcomplete
+https://github.com/Coyote-A/ultimate-upscale-for-automatic1111
+https://github.com/zanllp/infinite-image-browsing
+https://github.com/Haoming02/sd-webui-prompt-format

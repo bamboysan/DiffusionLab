@@ -1,0 +1,3 @@
+{
+  "notes": "SwarmUI uses built-in settings under Data/Settings.fds; port 7801, requires .NET 10 SDK."
+}

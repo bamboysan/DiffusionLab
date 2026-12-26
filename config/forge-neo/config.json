@@ -1,0 +1,19 @@
+{
+  "VERSION_UID": "PY313",
+  "gradio_theme": "Bamboy/minimal",
+  "samples_filename_pattern": "[datetime<%Y%m%d_%H%M%S>]",
+  "show_progress_every_n_steps": 2,
+  "live_previews_image_format": "webp",
+  "ui_tab_order": [
+    "txt2img",
+    "img2img",
+    "Extras",
+    "Image Info",
+    "HUB",
+    "PNG Info",
+    "SuperMerger"
+  ],
+  "hidden_tabs": [
+    "Checkpoint Merger"
+  ]
+}

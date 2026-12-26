@@ -1,0 +1,3 @@
+{
+  "notes": "Fooocus default port 7865; paths configured under models/checkpoints, loras, vae, embeddings, upscale_models, controlnet."
+}

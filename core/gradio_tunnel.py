@@ -1,0 +1,172 @@
+"""Standalone Gradio FRP tunnel runner for local WebUI ports."""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+from typing import Optional
+
+import requests
+
+VERSION = "0.3"
+CHUNK_SIZE = 128
+TUNNEL_TIMEOUT_SECONDS = 30
+GRADIO_API_SERVER = "https://api.gradio.app/v2/tunnel-request"
+
+_machine = platform.machine()
+if _machine == "x86_64":
+    _machine = "amd64"
+elif _machine == "aarch64":
+    _machine = "arm64"
+
+BINARY_REMOTE_NAME = f"frpc_{platform.system().lower()}_{_machine.lower()}"
+EXTENSION = ".exe" if os.name == "nt" else ""
+BINARY_URL = f"https://cdn-media.huggingface.co/frpc-gradio-{VERSION}/{BINARY_REMOTE_NAME}{EXTENSION}"
+BINARY_DIR = Path("/tmp/bamboy-frpc")
+BINARY_PATH = BINARY_DIR / f"{BINARY_REMOTE_NAME}_v{VERSION}{EXTENSION}"
+
+CHECKSUMS = {
+    "https://cdn-media.huggingface.co/frpc-gradio-0.3/frpc_windows_amd64.exe": "14bc0ea470be5d67d79a07412bd21de8a0a179c6ac1116d7764f68e942dc9ceb",
+    "https://cdn-media.huggingface.co/frpc-gradio-0.3/frpc_linux_amd64": "c791d1f047b41ff5885772fc4bf20b797c6059bbd82abb9e31de15e55d6a57c4",
+    "https://cdn-media.huggingface.co/frpc-gradio-0.3/frpc_linux_arm64": "823ced25104de6dc3c9f4798dbb43f20e681207279e6ab89c40e2176ccbf70cd",
+    "https://cdn-media.huggingface.co/frpc-gradio-0.3/frpc_darwin_amd64": "930f8face3365810ce16689da81b7d1941fda4466225a7bbcbced9a2916a6e15",
+    "https://cdn-media.huggingface.co/frpc-gradio-0.3/frpc_darwin_arm64": "dfac50c690aca459ed5158fad8bfbe99f9282baf4166cf7c410a6673fbc1f327",
+}
+
+
+class GradioTunnel:
+    def __init__(
+        self,
+        remote_host: str,
+        remote_port: int,
+        local_host: str,
+        local_port: int,
+        share_token: str,
+    ) -> None:
+        self.remote_host = remote_host
+        self.remote_port = remote_port
+        self.local_host = local_host
+        self.local_port = local_port
+        self.share_token = share_token
+        self.proc: Optional[subprocess.Popen] = None
+        self.url: Optional[str] = None
+
+    @staticmethod
+    def ensure_binary() -> Path:
+        if BINARY_PATH.exists():
+            return BINARY_PATH
+        BINARY_DIR.mkdir(parents=True, exist_ok=True)
+        resp = requests.get(BINARY_URL, timeout=30)
+        resp.raise_for_status()
+        BINARY_PATH.write_bytes(resp.content)
+        BINARY_PATH.chmod(BINARY_PATH.stat().st_mode | stat.S_IEXEC)
+
+        expected = CHECKSUMS.get(BINARY_URL)
+        if expected:
+            sha = hashlib.sha256()
+            with BINARY_PATH.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(CHUNK_SIZE * sha.block_size), b""):
+                    sha.update(chunk)
+            if sha.hexdigest() != expected:
+                BINARY_PATH.unlink(missing_ok=True)
+                raise RuntimeError(f"Checksum mismatch for {BINARY_URL}")
+        return BINARY_PATH
+
+    def kill(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc = None
+
+    def start(self) -> str:
+        binary = self.ensure_binary()
+        cmd = [
+            str(binary),
+            "http",
+            "-n",
+            self.share_token,
+            "-l",
+            str(self.local_port),
+            "-i",
+            self.local_host,
+            "--uc",
+            "--sd",
+            "random",
+            "--ue",
+            "--server_addr",
+            f"{self.remote_host}:{self.remote_port}",
+            "--disable_log_color",
+        ]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        atexit.register(self.kill)
+        return self._read_url()
+
+    def _read_url(self) -> str:
+        deadline = time.monotonic() + TUNNEL_TIMEOUT_SECONDS
+        logs: list[str] = []
+        assert self.proc is not None and self.proc.stdout is not None
+
+        while time.monotonic() < deadline:
+            raw = self.proc.stdout.readline()
+            if not raw:
+                if self.proc.poll() is not None:
+                    break
+                continue
+            line = raw.decode("utf-8", errors="ignore")
+            logs.append(line.strip())
+            if "start proxy success" in line:
+                match = re.search(r"start proxy success:\s*(\S+)", line)
+                if match:
+                    self.url = match.group(1)
+                    return self.url
+            if "login to server failed" in line:
+                break
+
+        raise RuntimeError("Could not establish Gradio tunnel:\n" + "\n".join(logs))
+
+
+def open_gradio_tunnel(port: int, subdomain: str | None = None) -> str:
+    resp = requests.get(GRADIO_API_SERVER, timeout=20)
+    resp.raise_for_status()
+    payload = resp.json()[0]
+    tunnel = GradioTunnel(
+        remote_host=payload["host"],
+        remote_port=int(payload["port"]),
+        local_host="127.0.0.1",
+        local_port=port,
+        share_token=subdomain or secrets.token_urlsafe(32),
+    )
+    return tunnel.start()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Create a Gradio FRP tunnel for a local port.")
+    parser.add_argument("-p", "--port", type=int, help="Local port number.")
+    parser.add_argument("port_positional", type=int, nargs="?", help="Local port number.")
+    parser.add_argument("--sd", "--subdomain", type=str, default=None, help="Optional share token.")
+    args = parser.parse_args()
+
+    port = args.port_positional if args.port_positional is not None else args.port
+    if port is None:
+        parser.error("Port argument is required. Pass --port PORT or a positional port.")
+
+    url = open_gradio_tunnel(port, args.sd)
+    print(url, flush=True)
+    try:
+        while True:
+            time.sleep(60)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
