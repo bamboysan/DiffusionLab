@@ -140,6 +140,19 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertIn("https://github.com/bamboysan/DiffusionLab.git", nb_text)
         self.assertIn("download_models.py", "".join(nb["cells"][2]["source"]))
 
+        # Simulate Google Colab's client-side @param parser (quotes bare word: keys before JSON.parse)
+        for cell in nb["cells"]:
+            if cell["cell_type"] != "code":
+                continue
+            for line in cell["source"]:
+                m = re.search(r"#\s*@param\s+(\{.*\})", line)
+                if not m:
+                    continue
+                raw_obj = m.group(1).strip()
+                colab_json = re.sub(r"(\w+)\s*:", r'"\1":', raw_obj)
+                parsed = json.loads(colab_json)
+                self.assertIn("type", parsed, msg=f"Invalid Colab @param object: {raw_obj}")
+
     def test_registry_and_paths_for_all_10_webuis(self) -> None:
         self.assertEqual(len(WEBUI_ORDER), 10)
         self.assertEqual(set(WEBUI_ORDER), set(WEBUI_REGISTRY.keys()))
