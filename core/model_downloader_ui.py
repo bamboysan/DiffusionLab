@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -11,9 +10,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.downloader import clone_repo, download_file, log_error, log_info, log_ok, log_warn
+from core.downloader import clone_repo, download_url, log_error, log_info, log_ok, log_warn
 from core.drive import get_drive_root, refresh_drive_links
-from core.paths import WorkspacePaths, is_colab, load_state, resolve_paths
+from core.paths import WorkspacePaths, load_state, resolve_paths
 
 
 @dataclass(frozen=True)
@@ -219,7 +218,7 @@ def show_downloader() -> None:
     reset_btn.add_class("bamboy-dl-btn")
 
     output = widgets.Output()
-    in_colab = is_colab()
+    output.add_class("bamboy-dl-output")
 
     def _on_clear(_btn) -> None:
         for entries in row_store.values():
@@ -241,9 +240,9 @@ def show_downloader() -> None:
         ud = _use_drive()
         jobs = collect_jobs(sections, raw_rows, use_drive=ud, drive_root=drive_root)
 
-        ctx = nullcontext() if in_colab else output
+        output.clear_output(wait=True)
         if not jobs:
-            with ctx:
+            with output:
                 log_warn("No URLs entered. Paste at least one link before downloading.")
             return
 
@@ -253,7 +252,7 @@ def show_downloader() -> None:
         failed = 0
 
         try:
-            with ctx:
+            with output:
                 log_info(f"Starting {len(jobs)} download task(s)")
                 for sec, dest_dir, url, custom_name in jobs:
                     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -261,8 +260,7 @@ def show_downloader() -> None:
                         spec = f'{url} "{custom_name}"' if custom_name else url
                         ok = clone_repo(spec, cwd=dest_dir)
                     else:
-                        spec = f'{url} "{custom_name}"' if custom_name else url
-                        ok = download_file(spec, cwd=dest_dir)
+                        ok = download_url(url, dest_dir=dest_dir, filename=custom_name or None)
                     if ok:
                         succeeded += 1
                     else:
@@ -287,12 +285,10 @@ def show_downloader() -> None:
     actions = widgets.HBox([download_btn, clear_btn, reset_btn])
     actions.add_class("bamboy-dl-actions")
 
-    root = widgets.VBox([topbar, *section_widgets, actions])
+    root = widgets.VBox([topbar, *section_widgets, actions, output])
     root.add_class("bamboy-dl-root")
 
     display(root)
-    if not in_colab:
-        display(output)
 
 
 if __name__ == "__main__":

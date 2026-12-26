@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 
-from core.downloader import download_file, log_error, log_info, log_ok, log_warn
+from core.downloader import download_url, log_error, log_info, log_ok, log_warn
 from core.paths import is_kaggle
 from core.registry import PYTHON_ENVS, TMP_DIR, TUNNEL_BINARIES, WEBUI_REGISTRY
 
@@ -100,7 +100,7 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
     for archive_url in spec["archives"]:
         archive_name = Path(archive_url).name
         archive_path = work_dir / archive_name
-        if not download_file(f"{archive_url} {work_dir} {archive_name}"):
+        if not download_url(archive_url, dest_dir=work_dir, filename=archive_name):
             extracted_ok = False
             break
         rc = _run_quiet(f'pv "{archive_path}" | lz4 -d | tar -C /tmp -xf -')
@@ -127,26 +127,47 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
 
 
 def activate_python_env(ui: str) -> None:
-    """Expose the WebUI Python bin/ and site-packages/ in the current process."""
+    """Expose the WebUI Python bin/ in PATH without polluting host kernel sys.path/PYTHONPATH."""
     env_dir = get_python_env_dir(ui)
     if not env_dir.exists():
         return
 
     bin_dir = str(env_dir / "bin")
-    lib_dir = env_dir / "lib"
-    site_packages = next(lib_dir.glob("python*/site-packages"), None) if lib_dir.exists() else None
+    managed_bins = {str(Path(cfg["path"]) / "bin") for cfg in PYTHON_ENVS.values()}
 
-    if site_packages is not None:
-        pkg = str(site_packages)
-        if pkg not in sys.path:
-            sys.path.insert(0, pkg)
-        cur_pypath = os.environ.get("PYTHONPATH", "")
-        if pkg not in cur_pypath.split(":"):
-            os.environ["PYTHONPATH"] = f"{pkg}:{cur_pypath}" if cur_pypath else pkg
+    cur_parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p not in managed_bins]
+    os.environ["PATH"] = os.pathsep.join([bin_dir, *cur_parts])
 
-    cur_path = os.environ.get("PATH", "")
-    if bin_dir not in cur_path.split(":"):
-        os.environ["PATH"] = f"{bin_dir}:{cur_path}" if cur_path else bin_dir
+
+def build_webui_subprocess_env(ui: str, base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a clean environment dict for launching a WebUI in its own isolated Python runtime."""
+    env = dict(base_env or os.environ)
+    env_dir = get_python_env_dir(ui)
+    managed_bins = {str(Path(cfg["path"]) / "bin") for cfg in PYTHON_ENVS.values()}
+    managed_roots = tuple(str(Path(cfg["path"])) for cfg in PYTHON_ENVS.values())
+
+    # Remove any cross-version managed site-packages from PYTHONPATH
+    pypath_parts = [
+        p
+        for p in env.get("PYTHONPATH", "").split(os.pathsep)
+        if p and not any(p.startswith(root) for root in managed_roots)
+    ]
+    if env_dir.exists():
+        bin_dir = str(env_dir / "bin")
+        path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p and p not in managed_bins]
+        env["PATH"] = os.pathsep.join([bin_dir, *path_parts])
+
+        lib_dir = env_dir / "lib"
+        site_packages = next(lib_dir.glob("python*/site-packages"), None) if lib_dir.exists() else None
+        if site_packages is not None:
+            pypath_parts.insert(0, str(site_packages))
+
+    if pypath_parts:
+        env["PYTHONPATH"] = os.pathsep.join(pypath_parts)
+    else:
+        env.pop("PYTHONPATH", None)
+
+    return env
 
 
 def install_dotnet_for_swarm(webui_dir: Path) -> bool:
@@ -219,7 +240,7 @@ def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin
     gradio_script = repo_dir / "core" / "gradio_tunnel.py"
     gradio_wrapper = bin_dir / "gradio-tun"
     if gradio_script.exists():
-        wrapper_code = f'#!/usr/bin/env bash\nexec "{sys.executable}" "{gradio_script}" "$@"\n'
+        wrapper_code = f'#!/usr/bin/env bash\nexec env -u PYTHONPATH "{sys.executable}" "{gradio_script}" "$@"\n'
         gradio_wrapper.write_text(wrapper_code, encoding="utf-8")
         gradio_wrapper.chmod(0o755)
 

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -19,10 +20,17 @@ if str(REPO_ROOT) not in sys.path:
 from core.downloader import log_error, log_info, log_warn
 from core.drive import SettingsSyncWatcher, get_drive_root, refresh_drive_links, restore_webui_settings
 from core.encryption import DEFAULT_ENCRYPTION_KEY
-from core.env import activate_python_env, get_python_executable, install_tunnel_binaries
+from core.env import (
+    activate_python_env,
+    build_webui_subprocess_env,
+    get_python_executable,
+    install_tunnel_binaries,
+)
 from core.paths import ensure_tmp_dirs, get_state_dir, is_kaggle, load_state, resolve_paths
 from core.registry import TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
+
+LEGACY_TORCH_LOAD_UIS = frozenset({"A1111", "Forge", "ReForge-old", "Fooocus"})
 
 
 def _clean_checkpoints(webui_dir: Path) -> None:
@@ -35,12 +43,22 @@ def _clean_checkpoints(webui_dir: Path) -> None:
                 shutil.rmtree(cp, ignore_errors=True)
 
 
-def _has_nvidia_gpu() -> bool:
+def _detect_gpu_info() -> str | None:
+    if shutil.which("nvidia-smi") is not None:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip().splitlines()[0]
     if Path("/proc/driver/nvidia").exists():
-        return True
-    return shutil.which("nvidia-smi") is not None and (
-        subprocess.run(["nvidia-smi"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    )
+        return "NVIDIA GPU"
+    return None
+
+
+def _has_nvidia_gpu() -> bool:
+    return _detect_gpu_info() is not None
 
 
 def _configure_ngrok(token: str) -> bool:
@@ -155,7 +173,7 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
     return manager
 
 
-def _prepare_comfyui(paths, python_exe: str, skip_deps: bool) -> None:
+def _prepare_comfyui(paths, python_exe: str, skip_deps: bool, env: dict[str, str] | None = None) -> None:
     was_cfg = paths.extensions / "was-node-suite-comfyui" / "was_suite_config.json"
     ffmpeg_path = shutil.which("ffmpeg")
     if was_cfg.exists() and ffmpeg_path:
@@ -169,7 +187,7 @@ def _prepare_comfyui(paths, python_exe: str, skip_deps: bool) -> None:
     if not skip_deps:
         deps_script = REPO_ROOT / "scripts" / "comfy_deps.py"
         if deps_script.exists():
-            subprocess.run([python_exe, str(deps_script), str(paths.webui)], check=False)
+            subprocess.run([python_exe, str(deps_script), str(paths.webui)], env=env, check=False)
 
 
 def build_launch_command(
@@ -200,6 +218,9 @@ def build_launch_command(
         joined = joined.replace("--share", "").strip()
         if is_kaggle() and "--encrypt-pass" not in joined:
             joined = f"{joined} --encrypt-pass={DEFAULT_ENCRYPTION_KEY}".strip()
+
+    if ui == "SwarmUI" and "--host" not in joined:
+        joined = f"{joined} --host 127.0.0.1".strip()
 
     if port != spec["port"] and "--port" not in joined:
         joined = f"{joined} --port {port}".strip()
@@ -251,32 +272,37 @@ def run_launch(args: argparse.Namespace) -> int:
     drive_active = bool(state.get("gdrive") or get_drive_root() is not None)
     if drive_active:
         linked = refresh_drive_links(paths)
-        restored = restore_webui_settings(paths)
+        restored = restore_webui_settings(paths, prefer_drive=False)
         if linked or restored:
             log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
 
     spec = WEBUI_REGISTRY[ui]
     python_exe = get_python_executable(ui)
     port = args.port or spec["port"]
-    cpu_mode = args.cpu or (not _has_nvidia_gpu() and ui != "SwarmUI")
+    gpu_info = _detect_gpu_info()
+    cpu_mode = args.cpu or (gpu_info is None and ui != "SwarmUI")
 
-    os.environ["PYTHONWARNINGS"] = "ignore"
-    os.environ["PYTHONUNBUFFERED"] = "1"
+    webui_env = build_webui_subprocess_env(ui)
+    webui_env["PYTHONWARNINGS"] = "ignore"
+    webui_env["PYTHONUNBUFFERED"] = "1"
     for k, v in spec.get("env_vars", {}).items():
-        os.environ.setdefault(k, str(v))
+        webui_env.setdefault(k, str(v))
+
+    if ui in LEGACY_TORCH_LOAD_UIS:
+        webui_env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
     if ui == "SwarmUI":
-        os.environ["SWARMPATH"] = str(paths.webui)
+        webui_env["SWARMPATH"] = str(paths.webui)
         dotnet_root = Path.home() / ".dotnet"
         if dotnet_root.exists():
-            os.environ["DOTNET_ROOT"] = str(dotnet_root)
-            if str(dotnet_root) not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = f"{dotnet_root}:{os.environ.get('PATH', '')}"
+            webui_env["DOTNET_ROOT"] = str(dotnet_root)
+            if str(dotnet_root) not in webui_env.get("PATH", ""):
+                webui_env["PATH"] = f"{dotnet_root}:{webui_env.get('PATH', '')}"
 
     if spec.get("uninstall_transformers_once"):
         marker = paths.webui / ".transformers_cleaned"
         if not marker.exists():
-            subprocess.run([python_exe, "-m", "pip", "uninstall", "-qy", "transformers"], check=False)
+            subprocess.run([python_exe, "-m", "pip", "uninstall", "-qy", "transformers"], env=webui_env, check=False)
             marker.touch()
 
     if spec["family"] == "a1111_forge":
@@ -285,7 +311,10 @@ def run_launch(args: argparse.Namespace) -> int:
         timer_file.write_text(str(int(time.time()) + 3600), encoding="utf-8")
 
     if ui == "ComfyUI":
-        _prepare_comfyui(paths, python_exe, skip_deps=args.skip_deps)
+        _prepare_comfyui(paths, python_exe, skip_deps=args.skip_deps, env=webui_env)
+
+    if TunnelManager.is_port_open(port):
+        log_warn(f"Port {port} is already in use by another process. Stop any previous WebUI or pass --port.")
 
     cmd = build_launch_command(
         ui=ui,
@@ -297,19 +326,48 @@ def run_launch(args: argparse.Namespace) -> int:
     )
 
     tunnel_mgr = _build_tunnel_manager(port=port, mode=args.tunnel, token=args.token.strip())
-    log_info(f"Launching {ui} on port {port} ({'CPU' if cpu_mode else 'GPU'})")
+    hw_label = "CPU" if cpu_mode else (gpu_info or "GPU")
+    log_info(f"Launching {ui} on port {port} ({hw_label})")
     log_info(f"Command: {cmd}")
 
+    def _terminate_tree(proc: subprocess.Popen) -> None:
+        if proc.poll() is not None:
+            return
+        if os.name != "nt":
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                proc.wait(timeout=10)
+                return
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                return
+            except ProcessLookupError:
+                return
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
     def _run_streamed() -> int:
-        proc = subprocess.Popen(
-            cmd,
-            shell=True,
-            cwd=str(paths.webui),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
+        popen_kwargs: dict = {
+            "shell": True,
+            "cwd": str(paths.webui),
+            "env": webui_env,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        else:
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
+        proc = subprocess.Popen(cmd, **popen_kwargs)
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -318,14 +376,11 @@ def run_launch(args: argparse.Namespace) -> int:
             return proc.wait()
         except KeyboardInterrupt:
             print("\n[INFO] Stopping WebUI...")
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+            _terminate_tree(proc)
             return 0
         finally:
+            if proc.poll() is None:
+                _terminate_tree(proc)
             if proc.stdout:
                 try:
                     proc.stdout.close()

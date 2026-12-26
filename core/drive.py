@@ -167,8 +167,13 @@ def restore_webui_settings(
     paths: WorkspacePaths,
     drive_folder: str | None = None,
     my_drive_override: Path | None = None,
+    prefer_drive: bool = True,
 ) -> int:
-    """Restore or bind persistent WebUI settings (config, ui-config, styles, workflows) from Drive."""
+    """Restore or bidirectionally sync persistent WebUI settings with Drive.
+
+    - prefer_drive=True (Setup): Drive copy always wins over freshly seeded default config.
+    - prefer_drive=False (Relaunch): Newer mtime wins so unsaved local edits are preserved.
+    """
     settings_dir = get_settings_drive_dir(
         paths, drive_folder=drive_folder, my_drive_override=my_drive_override
     )
@@ -177,24 +182,34 @@ def restore_webui_settings(
     settings_dir.mkdir(parents=True, exist_ok=True)
 
     family = WEBUI_REGISTRY[paths.ui]["family"]
-    restored = 0
+    synced = 0
 
     for rel_dir in SETTINGS_DIRS_BY_FAMILY.get(family, ()):
         local_dir = paths.webui / rel_dir
         drive_dir = settings_dir / rel_dir
         _safe_symlink_dir(local_dir, drive_dir, replace_existing=True)
-        restored += 1
+        synced += 1
 
     for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
         local_file = paths.webui / filename
         drive_file = settings_dir / filename
-        if drive_file.exists() and drive_file.stat().st_size > 0:
+        has_drive = drive_file.exists() and drive_file.stat().st_size > 0
+        has_local = local_file.exists() and local_file.stat().st_size > 0
+
+        if has_drive and (prefer_drive or not has_local):
             shutil.copy2(drive_file, local_file)
-            restored += 1
-        elif local_file.exists() and local_file.stat().st_size > 0:
+            synced += 1
+        elif has_drive and has_local:
+            if local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5:
+                shutil.copy2(local_file, drive_file)
+                synced += 1
+            elif drive_file.stat().st_mtime > local_file.stat().st_mtime + 0.5:
+                shutil.copy2(drive_file, local_file)
+                synced += 1
+        elif has_local:
             shutil.copy2(local_file, drive_file)
 
-    return restored
+    return synced
 
 
 def backup_webui_settings(

@@ -501,7 +501,7 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
         "-k1M",
         "-d",
         str(dest_dir),
-        *(["-o", final_name] if final_name else []),
+        *(["-o", final_name] if final_name else ["--content-disposition=true"]),
         resolved_url,
     ]
 
@@ -513,7 +513,7 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
 
     try:
         for attempt in range(1, max_attempts + 1):
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             captured: list[str] = []
             errors: list[str] = []
             printed_progress = False
@@ -656,6 +656,23 @@ def _download_curl(url: str, dest_dir: Path, filename: str | None) -> bool:
         return False
 
 
+def download_url(url: str, dest_dir: Path, filename: str | None = None) -> bool:
+    """Download a single URL directly into dest_dir without shell-splitting paths."""
+    clean_url = url.strip().replace("\\", "")
+    if not clean_url:
+        return True
+    safe_name = Path(filename.strip()).name if filename and filename.strip() else None
+    resolved_dir = Path(dest_dir).expanduser().resolve()
+    kind = classify_url(clean_url)
+    if not safe_name and not (kind["civitai"] or kind["gdrive"]):
+        safe_name = Path(urlparse(clean_url).path).name or None
+    if kind["civitai"] or kind["huggingface"] or kind["github"]:
+        return _download_aria2(clean_url, resolved_dir, safe_name)
+    if kind["gdrive"]:
+        return _download_gdrive(clean_url, resolved_dir, safe_name)
+    return _download_curl(clean_url, resolved_dir, safe_name)
+
+
 def download_file(spec: str, cwd: Path | None = None) -> bool:
     """Download a single URL spec or every line from a .txt manifest file."""
     cleaned = spec.split("#", 1)[0].strip()
@@ -677,12 +694,7 @@ def download_file(spec: str, cwd: Path | None = None) -> bool:
         return True
 
     url, dest_dir, filename = parsed
-    kind = classify_url(url)
-    if kind["civitai"] or kind["huggingface"] or kind["github"]:
-        return _download_aria2(url, dest_dir, filename)
-    if kind["gdrive"]:
-        return _download_gdrive(url, dest_dir, filename)
-    return _download_curl(url, dest_dir, filename)
+    return download_url(url, dest_dir=dest_dir, filename=filename)
 
 
 def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) -> bool:

@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.downloader import CivitaiClient, _download_aria2, classify_url, parse_download_spec
+from core.downloader import CivitaiClient, _download_aria2, classify_url, download_url, parse_download_spec
 from core.drive import (
     DRIVE_MODEL_FOLDERS,
     SettingsSyncWatcher,
@@ -24,12 +24,13 @@ from core.drive import (
     restore_webui_settings,
     sync_google_drive,
 )
+from core.env import build_webui_subprocess_env
 from core.model_downloader_ui import build_sections, collect_jobs
 from core.paths import resolve_paths
 from core.registry import PYTHON_ENVS, SDXL_VAE_URL, WEBUI_ORDER, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
 from scripts.comfy_deps import compute_deps_fingerprint, parse_requirement_line
-from scripts.launch import build_launch_command, parse_args as parse_launch_args
+from scripts.launch import LEGACY_TORCH_LOAD_UIS, build_launch_command, parse_args as parse_launch_args
 from scripts.setup import parse_args as parse_setup_args
 
 EMOJI_PATTERN = re.compile(
@@ -343,6 +344,71 @@ class ProjectIntegrityTests(unittest.TestCase):
                 )
                 self.assertTrue(ok)
                 mocked_popen.assert_not_called()
+
+    def test_download_url_handles_spaces_in_dest_dir(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spaced_dir = Path(tmp) / "My Drive Folder With Spaces" / "vae"
+            with mock.patch("core.downloader._download_aria2", return_value=True) as mocked_dl:
+                ok = download_url(
+                    "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
+                    dest_dir=spaced_dir,
+                    filename="sdxl_vae.safetensors",
+                )
+                self.assertTrue(ok)
+                mocked_dl.assert_called_once()
+                _, passed_dir, passed_name = mocked_dl.call_args[0]
+                self.assertEqual(passed_dir, spaced_dir.resolve())
+                self.assertEqual(passed_name, "sdxl_vae.safetensors")
+
+    def test_bidirectional_settings_sync_preserves_newer_local_edit(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_mydrive = base / "MyDrive"
+            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
+            paths.webui.mkdir(parents=True, exist_ok=True)
+            drive_settings = fake_mydrive / "BamboyAI" / "settings" / "forge-neo"
+            drive_settings.mkdir(parents=True, exist_ok=True)
+
+            drive_cfg = drive_settings / "config.json"
+            local_cfg = paths.webui / "config.json"
+            drive_cfg.write_text('{"steps": 20}', encoding="utf-8")
+            local_cfg.write_text('{"steps": 35}', encoding="utf-8")
+            os.utime(drive_cfg, (1000, 1000))
+            os.utime(local_cfg, (2000, 2000))
+
+            restore_webui_settings(paths, drive_folder="BamboyAI", my_drive_override=fake_mydrive, prefer_drive=False)
+            self.assertEqual(json.loads(local_cfg.read_text(encoding="utf-8"))["steps"], 35)
+            self.assertEqual(json.loads(drive_cfg.read_text(encoding="utf-8"))["steps"], 35)
+
+    def test_env_isolation_strips_cross_version_pythonpath(self) -> None:
+        import os
+
+        sep = os.pathsep
+        polluted_root = str(PYTHON_ENVS["py313_fn"]["path"])
+        fake_env = {
+            "PATH": f"{polluted_root}/bin{sep}/usr/bin",
+            "PYTHONPATH": f"{polluted_root}/lib/python3.13/site-packages{sep}/custom/lib",
+        }
+        cleaned = build_webui_subprocess_env("ComfyUI", base_env=fake_env)
+        self.assertNotIn("python3.13", cleaned.get("PYTHONPATH", ""))
+        self.assertIn("/custom/lib", cleaned.get("PYTHONPATH", ""))
+
+    def test_legacy_torch_load_and_swarmui_host_flags(self) -> None:
+        for ui in ("A1111", "Forge", "ReForge-old", "Fooocus"):
+            self.assertIn(ui, LEGACY_TORCH_LOAD_UIS)
+        swarm_cmd = build_launch_command(
+            ui="SwarmUI",
+            python_exe="/tmp/Comfy-Swarm/bin/python3",
+            extra_args="",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7801,
+        )
+        self.assertIn("--host 127.0.0.1", swarm_cmd)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 from core import PROJECT_NAME, __version__
 from core.downloader import (
     clone_repo,
-    download_file,
+    download_url,
     log_error,
     log_info,
     log_ok,
@@ -142,7 +142,7 @@ def _install_upscalers(paths: WorkspacePaths, drive_root: Path | None = None) ->
         filename = Path(url).name
         if (target / filename).exists() or (paths.upscalers / filename).exists():
             continue
-        download_file(f"{url} {target} {filename}")
+        download_url(url, dest_dir=target, filename=filename)
 
 
 def _install_default_vae(paths: WorkspacePaths, drive_root: Path | None = None) -> None:
@@ -151,14 +151,14 @@ def _install_default_vae(paths: WorkspacePaths, drive_root: Path | None = None) 
     target = (drive_root / "vae") if drive_root is not None else paths.vae
     target.mkdir(parents=True, exist_ok=True)
     if not (target / vae_name).exists() and not (paths.vae / vae_name).exists():
-        download_file(f"{vae_url} {target} {vae_name}")
+        download_url(vae_url, dest_dir=target, filename=vae_name)
 
     if paths.ui == "ComfyUI" and paths.facerestore is not None:
         paths.facerestore.mkdir(parents=True, exist_ok=True)
         for url in FACERESTORE_MODELS:
             fname = Path(url).name
             if not (paths.facerestore / fname).exists():
-                download_file(f"{url} {paths.facerestore} {fname}")
+                download_url(url, dest_dir=paths.facerestore, filename=fname)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
