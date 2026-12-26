@@ -62,7 +62,7 @@ class TunnelManager:
         self.port = port
         self.check_local_port = check_local_port
         self.timeout = max(5, timeout)
-        self.log_dir = Path(log_dir) if log_dir else Path("/tmp/bamboy-tunnels")
+        self.log_dir = Path(log_dir) if log_dir else Path("/tmp/diffusionlab-tunnels")
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.state_file = Path(state_file) if state_file else None
         self.auto_restart = auto_restart
@@ -81,7 +81,7 @@ class TunnelManager:
         self.stop_event = Event()
         self.printed = Event()
 
-        self.logger = logging.getLogger(f"bamboy.tunnel.{port}")
+        self.logger = logging.getLogger(f"diffusionlab.tunnel.{port}")
         self.logger.setLevel(logging.DEBUG if debug else logging.INFO)
         self.logger.propagate = False
 

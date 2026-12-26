@@ -232,7 +232,7 @@ def build_launch_command(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Bamboy Generative AI Web UI Launcher")
+    parser = argparse.ArgumentParser(description="DiffusionLab WebUI Launcher")
     parser.add_argument("--webui", default="", help="WebUI to launch (defaults to active installed WebUI)")
     parser.add_argument(
         "--tunnel",

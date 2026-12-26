@@ -214,7 +214,7 @@ def compute_deps_fingerprint(root: Path) -> str:
 
 def check_comfyui_dependencies(comfy_root: Path | None = None, force: bool = False) -> None:
     root = (comfy_root or Path.cwd()).resolve()
-    cache_file = root / ".bamboy_deps.hash"
+    cache_file = root / ".diffusionlab_deps.hash"
     fingerprint = compute_deps_fingerprint(root)
 
     if not force and cache_file.exists():

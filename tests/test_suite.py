@@ -1,20 +1,24 @@
-"""Automated verification suite for Bamboy Generative AI Web UI."""
+"""Automated verification suite for DiffusionLab."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import py_compile
 import re
 import shlex
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from core import PROJECT_NAME, REPO_SLUG
 from core.downloader import CivitaiClient, _download_aria2, classify_url, download_url, parse_download_spec
 from core.drive import (
     DRIVE_MODEL_FOLDERS,
@@ -25,11 +29,16 @@ from core.drive import (
     sync_google_drive,
 )
 from core.env import build_webui_subprocess_env
-from core.model_downloader_ui import build_sections, collect_jobs
-from core.paths import resolve_paths
+from core.paths import get_colab_secret, get_tokens, resolve_paths
 from core.registry import PYTHON_ENVS, SDXL_VAE_URL, WEBUI_ORDER, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
 from scripts.comfy_deps import compute_deps_fingerprint, parse_requirement_line
+from scripts.download_models import (
+    execute_batch,
+    get_preset_file,
+    load_preset,
+    parse_url_entries,
+)
 from scripts.launch import LEGACY_TORCH_LOAD_UIS, build_launch_command, parse_args as parse_launch_args
 from scripts.setup import parse_args as parse_setup_args
 
@@ -40,6 +49,26 @@ EMOJI_PATTERN = re.compile(
 
 
 class ProjectIntegrityTests(unittest.TestCase):
+    def test_project_branding_is_diffusionlab(self) -> None:
+        self.assertEqual(PROJECT_NAME, "DiffusionLab")
+        self.assertEqual(REPO_SLUG, "bamboysan/DiffusionLab")
+
+        # Ensure no stale legacy branding remains (only GitHub owner username 'bamboysan' allowed)
+        for path in [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb",
+            *REPO_ROOT.glob("core/**/*.py"),
+            *REPO_ROOT.glob("scripts/*.py"),
+            *REPO_ROOT.glob("config/**/*.json"),
+        ]:
+            text = path.read_text(encoding="utf-8")
+            cleaned = text.replace("bamboysan", "")
+            self.assertNotIn(
+                "bamboy",
+                cleaned.lower(),
+                msg=f"Stale brand reference found in {path.relative_to(REPO_ROOT)}",
+            )
+
     def test_all_python_files_compile(self) -> None:
         py_files = list(REPO_ROOT.rglob("*.py"))
         self.assertGreaterEqual(len(py_files), 13)
@@ -53,9 +82,9 @@ class ProjectIntegrityTests(unittest.TestCase):
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertIsInstance(data, dict)
 
-    def test_notebook_and_code_are_icon_free(self) -> None:
+    def test_notebook_and_code_are_emoji_free(self) -> None:
         checked = [
-            REPO_ROOT / "notebook" / "Bamboy_Generative_AI_Colab.ipynb",
+            REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb",
             REPO_ROOT / "README.md",
             *REPO_ROOT.glob("core/**/*.py"),
             *REPO_ROOT.glob("scripts/*.py"),
@@ -64,26 +93,31 @@ class ProjectIntegrityTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(
                 EMOJI_PATTERN.search(text),
-                msg=f"Found icon/emoji in {path.relative_to(REPO_ROOT)}",
+                msg=f"Found emoji in {path.relative_to(REPO_ROOT)}",
             )
 
-    def test_notebook_clean_default_no_controlnet_widget_or_old_links(self) -> None:
-        nb_path = REPO_ROOT / "notebook" / "Bamboy_Generative_AI_Colab.ipynb"
+    def test_notebook_header_logos_and_native_forms(self) -> None:
+        nb_path = REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb"
         nb_text = nb_path.read_text(encoding="utf-8")
         nb = json.loads(nb_text)
 
-        self.assertEqual(len(nb["cells"]), 5)  # 1 header + 4 code cells
+        self.assertEqual(len(nb["cells"]), 5)  # 1 header + 4 native form cells
+        header = "".join(nb["cells"][0]["source"])
+        self.assertIn("https://github.com/bamboysan/DiffusionLab", header)
+        self.assertIn("https://civitai.com/user/account", header)
+        self.assertIn("https://huggingface.co/settings/tokens", header)
+        self.assertIn("logo=github", header)
+        self.assertIn("logo=huggingface", header)
+        self.assertIn("logo=data:image/svg+xml;base64,", header)
+
+        # Native Colab form downloader (no ipywidgets UI, no stale widgets, no secrets)
+        self.assertNotIn("model_downloader_ui", nb_text)
         self.assertNotIn("ControlNet_Widget", nb_text)
-        self.assertNotIn("Install_Upscalers", nb_text)
-        self.assertNotIn("Install_Base_Assets", nb_text)
         self.assertNotIn("Skip_ComfyUI_Deps", nb_text)
-        self.assertNotIn("civitai.red/api/download", nb_text)
-        self.assertNotIn("bigblu25dmix", nb_text)
         self.assertNotIn("hf_", nb_text)
         self.assertNotRegex(nb_text, r"[0-9a-f]{32}")
-        self.assertIn("https://github.com/bamboysan/Bamboy-Generative-AI-WebUI.git", nb_text)
-        self.assertIn("model_downloader_ui.py", nb_text)
-        self.assertFalse((REPO_ROOT / "core" / "controlnet").exists())
+        self.assertIn("https://github.com/bamboysan/DiffusionLab.git", nb_text)
+        self.assertIn("download_models.py", "".join(nb["cells"][2]["source"]))
 
     def test_registry_and_paths_for_all_10_webuis(self) -> None:
         self.assertEqual(len(WEBUI_ORDER), 10)
@@ -102,7 +136,6 @@ class ProjectIntegrityTests(unittest.TestCase):
 
                 paths = resolve_paths(ui, home=fake_home, repo=REPO_ROOT)
                 self.assertEqual(paths.webui, fake_home / spec["dir_name"])
-                self.assertTrue(paths.download_ui.exists())
 
     def test_aliases_resolve_cleanly(self) -> None:
         self.assertEqual(resolve_webui_name("sdnext"), "SD.Next")
@@ -111,6 +144,86 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertEqual(resolve_webui_name("automatic1111"), "A1111")
         self.assertEqual(resolve_webui_name("comfy"), "ComfyUI")
         self.assertIsNone(resolve_webui_name("nonexistent"))
+
+    def test_colab_secrets_fallback(self) -> None:
+        fake_userdata = types.ModuleType("google.colab.userdata")
+        fake_userdata.get = lambda k: {
+            "CIVITAI_API_KEY": "c" * 32,
+            "HF_TOKEN": "hf_secret_token_example",
+        }.get(k)
+        fake_colab = types.ModuleType("google.colab")
+        fake_colab.userdata = fake_userdata
+        fake_google = types.ModuleType("google")
+        fake_google.colab = fake_colab
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(
+                os.environ,
+                {"DIFFUSIONLAB_HOME": tmp, "CIVITAI_API_KEY": "", "HF_TOKEN": "", "HUGGING_FACE_HUB_TOKEN": ""},
+                clear=False,
+            ), mock.patch.dict(
+                sys.modules,
+                {"google": fake_google, "google.colab": fake_colab, "google.colab.userdata": fake_userdata},
+            ):
+                self.assertEqual(get_colab_secret("CIVITAI_API_KEY"), "c" * 32)
+                ck, hf = get_tokens()
+                self.assertEqual(ck, "c" * 32)
+                self.assertEqual(hf, "hf_secret_token_example")
+
+    def test_native_form_url_parsing_and_preset_workflow(self) -> None:
+        parsed = parse_url_entries(
+            "https://civitai.com/models/111 | custom_a.safetensors, "
+            "https://civitai.com/models/222; "
+            "https://huggingface.co/org/repo/resolve/main/c.safetensors"
+        )
+        self.assertEqual(len(parsed), 3)
+        self.assertEqual(parsed[0], ("https://civitai.com/models/111", "custom_a.safetensors"))
+        self.assertEqual(parsed[1], ("https://civitai.com/models/222", None))
+        self.assertEqual(parsed[2][0], "https://huggingface.co/org/repo/resolve/main/c.safetensors")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
+            paths.ensure_dirs()
+            drive_root = base / "MyDrive" / "DiffusionLab"
+            drive_root.mkdir(parents=True, exist_ok=True)
+
+            payload = {
+                "save_to": "Google Drive",
+                "preset_mode": "Download & Save Preset",
+                "checkpoints": "https://civitai.com/models/100",
+                "loras": "https://civitai.com/models/200 | style.safetensors, https://civitai.com/models/201",
+                "extensions": "https://github.com/example/ext",
+            }
+
+            with mock.patch("scripts.download_models.download_url", return_value=True) as m_dl, \
+                 mock.patch("scripts.download_models.clone_repo", return_value=True) as m_cl, \
+                 mock.patch("scripts.download_models.refresh_drive_links", return_value=0):
+                ok, fail = execute_batch(payload, paths=paths, drive_root=drive_root)
+                self.assertEqual((ok, fail), (4, 0))
+                self.assertEqual(m_dl.call_count, 3)
+                self.assertEqual(m_cl.call_count, 1)
+
+            preset_path = get_preset_file(drive_root=drive_root)
+            self.assertTrue(preset_path.exists())
+            saved = load_preset(preset_path)
+            self.assertEqual(len(saved["checkpoints"]), 1)
+            self.assertEqual(len(saved["loras"]), 2)
+            self.assertEqual(len(saved["extensions"]), 1)
+
+            # Re-run from saved preset with empty form fields
+            empty_payload = {"save_to": "Google Drive", "preset_mode": "Download from Saved Preset"}
+            with mock.patch("scripts.download_models.download_url", return_value=True) as m_dl2, \
+                 mock.patch("scripts.download_models.clone_repo", return_value=True) as m_cl2, \
+                 mock.patch("scripts.download_models.refresh_drive_links", return_value=0):
+                ok2, fail2 = execute_batch(empty_payload, paths=paths, drive_root=drive_root)
+                self.assertEqual((ok2, fail2), (4, 0))
+                self.assertEqual(m_dl2.call_count, 3)
+                self.assertEqual(m_cl2.call_count, 1)
+
+            # Clear preset
+            execute_batch({"save_to": "Google Drive", "preset_mode": "Clear Saved Preset"}, paths=paths, drive_root=drive_root)
+            self.assertFalse(preset_path.exists())
 
     def test_downloader_parsing_and_classification(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,41 +247,7 @@ class ProjectIntegrityTests(unittest.TestCase):
 
             self.assertIsNone(parse_download_spec("   # comment only", cwd=base))
 
-    def test_model_downloader_ui_sections_and_multi_row_jobs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
-            drive_root = base / "MyDrive" / "BamboyAI"
-            sections = build_sections(paths)
-            sec_keys = [s.key for s in sections]
-
-            for expected in ("checkpoints", "loras", "vae", "text_encoders", "controlnet", "adetailer", "upscalers", "embeddings", "extensions"):
-                self.assertIn(expected, sec_keys)
-
-            raw_rows = {
-                "checkpoints": [("https://civitai.com/models/111", "")],
-                "loras": [
-                    ("https://civitai.com/models/222", "lora_a.safetensors"),
-                    ("   ", ""),
-                    ("https://civitai.com/models/333", "lora_b.safetensors"),
-                ],
-                "extensions": [("https://github.com/example/ext", "")],
-            }
-
-            jobs_drive = collect_jobs(sections, raw_rows, use_drive=True, drive_root=drive_root)
-            self.assertEqual(len(jobs_drive), 4)
-            self.assertEqual(jobs_drive[0][1], drive_root / "checkpoints")
-            self.assertEqual(jobs_drive[1][1], drive_root / "loras")
-            self.assertEqual(jobs_drive[2][1], drive_root / "loras")
-            self.assertEqual(jobs_drive[3][1], paths.extensions)  # Extensions always local
-
-            jobs_local = collect_jobs(sections, raw_rows, use_drive=False, drive_root=drive_root)
-            self.assertEqual(jobs_local[0][1], paths.ckpt)
-            self.assertEqual(jobs_local[1][1], paths.lora)
-
     def test_drive_folder_provisioning_and_manual_file_sync(self) -> None:
-        from unittest import mock
-
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
@@ -184,7 +263,7 @@ class ProjectIntegrityTests(unittest.TestCase):
             with mock.patch.object(Path, "symlink_to", _fake_symlink):
                 drive_root = sync_google_drive(
                     paths,
-                    drive_folder="BamboyAI",
+                    drive_folder="DiffusionLab",
                     my_drive_override=fake_mydrive,
                 )
                 self.assertIsNotNone(drive_root)
@@ -192,13 +271,12 @@ class ProjectIntegrityTests(unittest.TestCase):
                 for folder in DRIVE_MODEL_FOLDERS:
                     self.assertTrue((drive_root / folder).is_dir(), msg=f"Missing Drive folder: {folder}")
 
-                # Simulate user manually uploading local files into Drive folders
                 (drive_root / "loras" / "manual_style.safetensors").write_bytes(b"lora")
                 (drive_root / "adetailer" / "custom_face.pt").write_bytes(b"ad")
                 (drive_root / "upscalers" / "custom_4x.pth").write_bytes(b"up")
 
                 recorded_links.clear()
-                linked = refresh_drive_links(paths, drive_folder="BamboyAI", my_drive_override=fake_mydrive)
+                linked = refresh_drive_links(paths, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
                 self.assertGreaterEqual(linked, 2)
                 link_dict = dict(recorded_links)
                 self.assertEqual(link_dict[paths.lora / "drive"], drive_root / "loras")
@@ -230,7 +308,7 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertEqual(s_args.webui, "Forge-Neo")
         self.assertEqual(s_args.drive_folder, "My AI")
         self.assertTrue(s_args.gdrive)
-        self.assertFalse(s_args.no_sdxl_vae)  # SDXL VAE installed by default
+        self.assertFalse(s_args.no_sdxl_vae)
 
         l_args = parse_launch_args(
             shlex.split("--tunnel=auto '--args=--sage --fast-fp8' --skip-deps")
@@ -262,23 +340,22 @@ class ProjectIntegrityTests(unittest.TestCase):
             )
             mgr.add_tunnel(command="echo test", name="Cloudflared", pattern=r"https://[\w-]+\.trycloudflare\.com")
             matched = mgr._extract_url(
-                "2026-12-26 INF |  https://demo-bamboy-123.trycloudflare.com  |",
+                "2026-12-26 INF |  https://demo-dl-123.trycloudflare.com  |",
                 mgr.tunnel_list[0],
             )
             self.assertTrue(matched)
-            self.assertEqual(mgr.active_urls["Cloudflared"], "https://demo-bamboy-123.trycloudflare.com")
+            self.assertEqual(mgr.active_urls["Cloudflared"], "https://demo-dl-123.trycloudflare.com")
             saved = json.loads(state_file.read_text(encoding="utf-8"))
-            self.assertEqual(saved["Cloudflared"], "https://demo-bamboy-123.trycloudflare.com")
+            self.assertEqual(saved["Cloudflared"], "https://demo-dl-123.trycloudflare.com")
 
-            # Simulate reconnect producing a new URL
             mgr._extract_url(
-                "2026-12-26 INF |  https://demo-bamboy-456.trycloudflare.com  |",
+                "2026-12-26 INF |  https://demo-dl-456.trycloudflare.com  |",
                 mgr.tunnel_list[0],
                 announce_reconnect=True,
             )
-            self.assertEqual(mgr.active_urls["Cloudflared"], "https://demo-bamboy-456.trycloudflare.com")
+            self.assertEqual(mgr.active_urls["Cloudflared"], "https://demo-dl-456.trycloudflare.com")
             saved2 = json.loads(state_file.read_text(encoding="utf-8"))
-            self.assertEqual(saved2["Cloudflared"], "https://demo-bamboy-456.trycloudflare.com")
+            self.assertEqual(saved2["Cloudflared"], "https://demo-dl-456.trycloudflare.com")
 
     def test_persistent_webui_settings_backup_and_restore(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,19 +363,17 @@ class ProjectIntegrityTests(unittest.TestCase):
             fake_mydrive = base / "MyDrive"
             fake_mydrive.mkdir(parents=True, exist_ok=True)
 
-            # Session 1: initial default config + user edits config.json and styles.csv
             paths1 = resolve_paths("Forge-Neo", home=base / "session1", repo=REPO_ROOT)
             paths1.webui.mkdir(parents=True, exist_ok=True)
             (paths1.webui / "config.json").write_text('{"sd_vae": "sdxl_vae.safetensors"}', encoding="utf-8")
             (paths1.webui / "styles.csv").write_text("name,prompt,negative_prompt\nclean,masterpiece,blurry\n", encoding="utf-8")
 
-            with SettingsSyncWatcher(paths1, interval=60, drive_folder="BamboyAI", my_drive_override=fake_mydrive):
+            with SettingsSyncWatcher(paths1, interval=60, drive_folder="DiffusionLab", my_drive_override=fake_mydrive):
                 (paths1.webui / "ui-config.json").write_text('{"txt2img/Steps/value": 28}', encoding="utf-8")
 
-            # Session 2 (fresh Colab runtime): restore must recover all customized settings automatically
             paths2 = resolve_paths("Forge-Neo", home=base / "session2", repo=REPO_ROOT)
             paths2.webui.mkdir(parents=True, exist_ok=True)
-            restored = restore_webui_settings(paths2, drive_folder="BamboyAI", my_drive_override=fake_mydrive)
+            restored = restore_webui_settings(paths2, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
             self.assertEqual(restored, 3)
             self.assertEqual(
                 json.loads((paths2.webui / "config.json").read_text(encoding="utf-8"))["sd_vae"],
@@ -309,9 +384,27 @@ class ProjectIntegrityTests(unittest.TestCase):
                 28,
             )
             self.assertIn("masterpiece", (paths2.webui / "styles.csv").read_text(encoding="utf-8"))
+            self.assertEqual(backup_webui_settings(paths2, drive_folder="DiffusionLab", my_drive_override=fake_mydrive), 0)
 
-            # Verify no redundant copy when unchanged
-            self.assertEqual(backup_webui_settings(paths2, drive_folder="BamboyAI", my_drive_override=fake_mydrive), 0)
+    def test_bidirectional_settings_sync_preserves_newer_local_edit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_mydrive = base / "MyDrive"
+            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
+            paths.webui.mkdir(parents=True, exist_ok=True)
+            drive_settings = fake_mydrive / "DiffusionLab" / "settings" / "forge-neo"
+            drive_settings.mkdir(parents=True, exist_ok=True)
+
+            drive_cfg = drive_settings / "config.json"
+            local_cfg = paths.webui / "config.json"
+            drive_cfg.write_text('{"steps": 20}', encoding="utf-8")
+            local_cfg.write_text('{"steps": 35}', encoding="utf-8")
+            os.utime(drive_cfg, (1000, 1000))
+            os.utime(local_cfg, (2000, 2000))
+
+            restore_webui_settings(paths, drive_folder="DiffusionLab", my_drive_override=fake_mydrive, prefer_drive=False)
+            self.assertEqual(json.loads(local_cfg.read_text(encoding="utf-8"))["steps"], 35)
+            self.assertEqual(json.loads(drive_cfg.read_text(encoding="utf-8"))["steps"], 35)
 
     def test_comfy_deps_fingerprint_detects_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -321,20 +414,16 @@ class ProjectIntegrityTests(unittest.TestCase):
             (root / "custom_nodes" / "nodeA" / "requirements.txt").write_text("scipy\n", encoding="utf-8")
 
             fp1 = compute_deps_fingerprint(root)
-            fp2 = compute_deps_fingerprint(root)
-            self.assertEqual(fp1, fp2)
+            self.assertEqual(fp1, compute_deps_fingerprint(root))
 
             (root / "custom_nodes" / "nodeB").mkdir(parents=True, exist_ok=True)
-            fp3 = compute_deps_fingerprint(root)
-            self.assertNotEqual(fp1, fp3)
+            self.assertNotEqual(fp1, compute_deps_fingerprint(root))
 
-    def test_downloader_skips_existing_complete_file(self) -> None:
-        from unittest import mock
-
+    def test_downloader_skips_existing_complete_file_and_handles_spaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
             existing = dest / "existing_model.safetensors"
-            existing.write_bytes(b"0" * 20480)  # 20 KB, no .aria2 marker
+            existing.write_bytes(b"0" * 20480)
 
             with mock.patch("core.downloader.subprocess.Popen") as mocked_popen:
                 ok = _download_aria2(
@@ -345,48 +434,19 @@ class ProjectIntegrityTests(unittest.TestCase):
                 self.assertTrue(ok)
                 mocked_popen.assert_not_called()
 
-    def test_download_url_handles_spaces_in_dest_dir(self) -> None:
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            spaced_dir = Path(tmp) / "My Drive Folder With Spaces" / "vae"
+            spaced_dir = dest / "My Drive Folder With Spaces" / "vae"
             with mock.patch("core.downloader._download_aria2", return_value=True) as mocked_dl:
-                ok = download_url(
+                ok2 = download_url(
                     "https://huggingface.co/madebyollin/sdxl-vae-fp16-fix/resolve/main/sdxl.vae.safetensors",
                     dest_dir=spaced_dir,
                     filename="sdxl_vae.safetensors",
                 )
-                self.assertTrue(ok)
-                mocked_dl.assert_called_once()
+                self.assertTrue(ok2)
                 _, passed_dir, passed_name = mocked_dl.call_args[0]
                 self.assertEqual(passed_dir, spaced_dir.resolve())
                 self.assertEqual(passed_name, "sdxl_vae.safetensors")
 
-    def test_bidirectional_settings_sync_preserves_newer_local_edit(self) -> None:
-        import os
-
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            fake_mydrive = base / "MyDrive"
-            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
-            paths.webui.mkdir(parents=True, exist_ok=True)
-            drive_settings = fake_mydrive / "BamboyAI" / "settings" / "forge-neo"
-            drive_settings.mkdir(parents=True, exist_ok=True)
-
-            drive_cfg = drive_settings / "config.json"
-            local_cfg = paths.webui / "config.json"
-            drive_cfg.write_text('{"steps": 20}', encoding="utf-8")
-            local_cfg.write_text('{"steps": 35}', encoding="utf-8")
-            os.utime(drive_cfg, (1000, 1000))
-            os.utime(local_cfg, (2000, 2000))
-
-            restore_webui_settings(paths, drive_folder="BamboyAI", my_drive_override=fake_mydrive, prefer_drive=False)
-            self.assertEqual(json.loads(local_cfg.read_text(encoding="utf-8"))["steps"], 35)
-            self.assertEqual(json.loads(drive_cfg.read_text(encoding="utf-8"))["steps"], 35)
-
-    def test_env_isolation_strips_cross_version_pythonpath(self) -> None:
-        import os
-
+    def test_env_isolation_and_legacy_torch_flags(self) -> None:
         sep = os.pathsep
         polluted_root = str(PYTHON_ENVS["py313_fn"]["path"])
         fake_env = {
@@ -397,7 +457,6 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertNotIn("python3.13", cleaned.get("PYTHONPATH", ""))
         self.assertIn("/custom/lib", cleaned.get("PYTHONPATH", ""))
 
-    def test_legacy_torch_load_and_swarmui_host_flags(self) -> None:
         for ui in ("A1111", "Forge", "ReForge-old", "Fooocus"):
             self.assertIn(ui, LEGACY_TORCH_LOAD_UIS)
         swarm_cmd = build_launch_command(

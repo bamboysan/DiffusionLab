@@ -75,7 +75,7 @@ def get_drive_root(drive_folder: str | None = None, my_drive_override: Path | No
     my_drive = my_drive_override or (DRIVE_MOUNT_POINT / "MyDrive")
     if not my_drive.exists():
         return None
-    folder = (drive_folder or load_state().get("drive_folder") or "BamboyAI").strip("/")
+    folder = (drive_folder or load_state().get("drive_folder") or "DiffusionLab").strip("/")
     return my_drive / folder
 
 
@@ -321,7 +321,7 @@ def refresh_drive_links(
 
 def sync_google_drive(
     paths: WorkspacePaths,
-    drive_folder: str = "BamboyAI",
+    drive_folder: str = "DiffusionLab",
     custom_links: dict[str, tuple[str | Path, str]] | None = None,
     my_drive_override: Path | None = None,
 ) -> Path | None:

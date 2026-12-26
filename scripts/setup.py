@@ -1,4 +1,4 @@
-"""Unified installer for Bamboy Generative AI Web UI (Colab and Kaggle)."""
+"""Unified installer for DiffusionLab (Colab and Kaggle)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from core.paths import (
     WorkspacePaths,
     ensure_tmp_dirs,
     export_paths_to_ipython,
+    get_colab_secret,
     get_home_dir,
     is_kaggle,
     resolve_paths,
@@ -57,7 +58,7 @@ def _install_startup_hook() -> None:
     startup_dir = Path.home() / ".ipython" / "profile_default" / "startup"
     startup_dir.mkdir(parents=True, exist_ok=True)
     src = REPO_ROOT / "scripts" / "startup.py"
-    dst = startup_dir / "00-bamboy.py"
+    dst = startup_dir / "00-diffusionlab.py"
     if src.exists():
         shutil.copy2(src, dst)
 
@@ -96,8 +97,8 @@ def _apply_webui_configs(paths: WorkspacePaths) -> None:
     ui_cfg_dir = REPO_ROOT / "config" / spec["config_dir"]
 
     if spec["family"] == "a1111_forge":
-        theme_src = shared_dir / "Bamboy_minimal.json"
-        theme_dst = paths.webui / "tmp" / "gradio_themes" / "Bamboy_minimal.json"
+        theme_src = shared_dir / "DiffusionLab_minimal.json"
+        theme_dst = paths.webui / "tmp" / "gradio_themes" / "DiffusionLab_minimal.json"
         if theme_src.exists():
             theme_dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(theme_src, theme_dst)
@@ -171,7 +172,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--civitai-key", "--civitai_key", dest="civitai_key", default="", help="Optional Civitai API key")
     parser.add_argument("--hf-token", "--hf_read_token", dest="hf_token", default="", help="Optional HuggingFace read token")
     parser.add_argument("--gdrive", action="store_true", help="Mount and sync Google Drive folders")
-    parser.add_argument("--drive-folder", default="BamboyAI", help="Folder name inside Google Drive MyDrive")
+    parser.add_argument("--drive-folder", default="DiffusionLab", help="Folder name inside Google Drive MyDrive")
     parser.add_argument("--no-extensions", action="store_true", help="Skip installing default extensions/custom nodes")
     parser.add_argument("--no-upscalers", action="store_true", help="Skip downloading default upscalers")
     parser.add_argument("--no-sdxl-vae", action="store_true", help="Skip downloading default SDXL VAE fp16-fix")
@@ -189,20 +190,40 @@ def run_setup(args: argparse.Namespace) -> int:
 
     civitai_key = (args.civitai_key or "").strip()
     hf_token = (args.hf_token or "").strip()
+    civitai_source = "form" if civitai_key else ""
+    hf_source = "form" if hf_token else ""
+
+    if not civitai_key:
+        secret = get_colab_secret("CIVITAI_API_KEY", "CIVITAI_KEY")
+        if secret:
+            civitai_key = secret
+            civitai_source = "Colab Secrets"
+
+    if not hf_token:
+        secret = get_colab_secret("HF_TOKEN", "HF_READ_TOKEN", "HUGGINGFACE_TOKEN")
+        if secret:
+            hf_token = secret
+            hf_source = "Colab Secrets"
 
     if civitai_key and (re.search(r"\s+", civitai_key) or len(civitai_key) < 32):
         log_warn("Civitai API key format looks invalid; ignoring key.")
         civitai_key = ""
+        civitai_source = ""
     if hf_token and re.search(r"\s+", hf_token):
         log_warn("HuggingFace token contains whitespace; ignoring token.")
         hf_token = ""
+        hf_source = ""
 
     if civitai_key:
         os.environ["CIVITAI_API_KEY"] = civitai_key
+        if civitai_source == "Colab Secrets":
+            log_info("Loaded Civitai API key from Colab Secrets")
     if hf_token:
         os.environ["HF_TOKEN"] = hf_token
+        if hf_source == "Colab Secrets":
+            log_info("Loaded HuggingFace token from Colab Secrets")
 
-    os.environ["BAMBOY_REPO_DIR"] = str(REPO_ROOT)
+    os.environ["DIFFUSIONLAB_REPO_DIR"] = str(REPO_ROOT)
 
     save_state(
         {
@@ -250,12 +271,12 @@ def run_setup(args: argparse.Namespace) -> int:
     drive_root = None
     if args.gdrive:
         custom_links = None
-        raw_custom = os.environ.get("BAMBOY_CUSTOM_LINKS")
+        raw_custom = os.environ.get("DIFFUSIONLAB_CUSTOM_LINKS")
         if raw_custom:
             try:
                 custom_links = json.loads(raw_custom)
             except Exception:
-                log_warn("Could not parse BAMBOY_CUSTOM_LINKS JSON; skipping custom links.")
+                log_warn("Could not parse DIFFUSIONLAB_CUSTOM_LINKS JSON; skipping custom links.")
         drive_root = sync_google_drive(paths, drive_folder=args.drive_folder, custom_links=custom_links)
 
     if not args.no_sdxl_vae:

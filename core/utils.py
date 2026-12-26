@@ -84,7 +84,7 @@ def clean_cache(_line: str = "") -> None:
     targets = [
         Path.home() / ".cache" / "pip",
         Path.home() / ".cache" / "huggingface",
-        Path("/tmp/.bamboy-dl"),
+        Path("/tmp/.diffusionlab-dl"),
     ]
     freed = 0
     for target in targets:
@@ -227,7 +227,7 @@ def backup_settings_magic(_line: str = "") -> None:
 
 
 def register_utility_magics() -> None:
-    """Register all Bamboy utility line magics in IPython."""
+    """Register all DiffusionLab utility line magics in IPython."""
     try:
         from IPython import get_ipython
 

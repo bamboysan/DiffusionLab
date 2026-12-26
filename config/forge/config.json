@@ -1,5 +1,5 @@
 {
-  "gradio_theme": "Bamboy/minimal",
+  "gradio_theme": "DiffusionLab/minimal",
   "samples_filename_pattern": "[datetime<%Y%m%d_%H%M%S>]",
   "ui_tab_order": [
     "Txt2img",

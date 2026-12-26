@@ -93,7 +93,7 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
 
     log_info(f"Installing Python {version} runtime for {ui}")
     TMP_DIR.mkdir(parents=True, exist_ok=True)
-    work_dir = Path("/tmp/.bamboy-dl")
+    work_dir = Path("/tmp/.diffusionlab-dl")
     work_dir.mkdir(parents=True, exist_ok=True)
 
     extracted_ok = True

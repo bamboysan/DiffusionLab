@@ -1,6 +1,6 @@
 {
   "VERSION_UID": "PY313",
-  "gradio_theme": "Bamboy/minimal",
+  "gradio_theme": "DiffusionLab/minimal",
   "samples_filename_pattern": "[datetime<%Y%m%d_%H%M%S>]",
   "show_progress_every_n_steps": 2,
   "live_previews_image_format": "webp",

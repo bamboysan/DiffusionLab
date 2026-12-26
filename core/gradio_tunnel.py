@@ -32,7 +32,7 @@ elif _machine == "aarch64":
 BINARY_REMOTE_NAME = f"frpc_{platform.system().lower()}_{_machine.lower()}"
 EXTENSION = ".exe" if os.name == "nt" else ""
 BINARY_URL = f"https://cdn-media.huggingface.co/frpc-gradio-{VERSION}/{BINARY_REMOTE_NAME}{EXTENSION}"
-BINARY_DIR = Path("/tmp/bamboy-frpc")
+BINARY_DIR = Path("/tmp/diffusionlab-frpc")
 BINARY_PATH = BINARY_DIR / f"{BINARY_REMOTE_NAME}_v{VERSION}{EXTENSION}"
 
 CHECKSUMS = {

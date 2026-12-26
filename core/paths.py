@@ -1,4 +1,4 @@
-"""Runtime environment detection, persistent state, and workspace path resolution."""
+"""Runtime environment detection, persistent state, Colab Secrets, and workspace paths."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def is_colab() -> bool:
 
 
 def get_home_dir() -> Path:
-    override = os.environ.get("BAMBOY_HOME")
+    override = os.environ.get("DIFFUSIONLAB_HOME")
     if override:
         return Path(override)
     if is_kaggle():
@@ -35,14 +35,14 @@ def get_home_dir() -> Path:
 
 
 def get_repo_dir() -> Path:
-    override = os.environ.get("BAMBOY_REPO_DIR")
+    override = os.environ.get("DIFFUSIONLAB_REPO_DIR")
     if override:
         return Path(override)
     return Path(__file__).resolve().parent.parent
 
 
 def get_state_dir() -> Path:
-    state_dir = get_home_dir() / ".bamboy-state"
+    state_dir = get_home_dir() / ".diffusionlab-state"
     state_dir.mkdir(parents=True, exist_ok=True)
     return state_dir
 
@@ -73,18 +73,37 @@ def save_state(updates: dict[str, Any]) -> dict[str, Any]:
     return current
 
 
+def get_colab_secret(*names: str) -> str:
+    """Safely read a secret from Google Colab userdata if available and granted."""
+    try:
+        from google.colab import userdata  # type: ignore
+
+        for name in names:
+            try:
+                val = userdata.get(name)
+                if val and str(val).strip():
+                    return str(val).strip()
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
+
+
 def get_tokens() -> tuple[str, str]:
-    """Return (civitai_key, hf_token) from environment variables or local runtime state."""
+    """Return (civitai_key, hf_token) from env vars, runtime state, or Colab Secrets."""
     state = load_state()
     civitai_key = (
         os.environ.get("CIVITAI_API_KEY")
         or state.get("civitai_key")
+        or get_colab_secret("CIVITAI_API_KEY", "CIVITAI_KEY")
         or ""
     ).strip()
     hf_token = (
         os.environ.get("HF_TOKEN")
         or os.environ.get("HUGGING_FACE_HUB_TOKEN")
         or state.get("hf_token")
+        or get_colab_secret("HF_TOKEN", "HF_READ_TOKEN", "HUGGINGFACE_TOKEN")
         or ""
     ).strip()
     return civitai_key, hf_token
@@ -120,7 +139,6 @@ class WorkspacePaths:
     tmp_ckpt: Path
     tmp_lora: Path
     tmp_controlnet: Path
-    download_ui: Path
 
     def ensure_dirs(self) -> None:
         ensure_tmp_dirs()
@@ -166,7 +184,6 @@ class WorkspacePaths:
             "TMP_CKPT": self.tmp_ckpt,
             "TMP_LORA": self.tmp_lora,
             "TMP_ControlNet": self.tmp_controlnet,
-            "Download_UI": self.download_ui,
         }
 
 
@@ -214,7 +231,6 @@ def resolve_paths(ui: str, home: Path | None = None, repo: Path | None = None) -
         tmp_ckpt=TMP_DIR / "ckpt",
         tmp_lora=TMP_DIR / "lora",
         tmp_controlnet=TMP_DIR / "controlnet",
-        download_ui=repo_dir / "core" / "model_downloader_ui.py",
     )
 
 

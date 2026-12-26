@@ -1,6 +1,6 @@
 {
   "theme": {
-    "name": "Bamboy/minimal",
+    "name": "DiffusionLab/minimal",
     "_font": [
       { "__gradio_font__": true, "name": "Inter", "class": "google" },
       { "__gradio_font__": true, "name": "ui-sans-serif", "class": "font" },
