@@ -104,6 +104,29 @@ def _configure_zrok(token: str) -> bool:
     return True
 
 
+def _ensure_pinggy_ssh_key() -> Path | None:
+    """Create a session-scoped Ed25519 SSH key so Pinggy authenticates non-interactively without a TTY."""
+    if shutil.which("ssh-keygen") is None:
+        return None
+    key_dir = Path("/tmp/diffusionlab-tunnels") if os.name != "nt" else Path(get_state_dir()) / "ssh"
+    key_dir.mkdir(parents=True, exist_ok=True)
+    key_path = key_dir / "pinggy_ed25519"
+    if not key_path.exists():
+        proc = subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if proc.returncode != 0 or not key_path.exists():
+            return None
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+    return key_path
+
+
 def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | None:
     selected = (mode or "auto").strip().lower()
     if selected == "none":
@@ -115,6 +138,8 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
         state_file=get_state_dir() / "tunnels.json",
         auto_restart=True,
     )
+    pinggy_key = _ensure_pinggy_ssh_key()
+    pinggy_auth = f'-i "{pinggy_key}" -o IdentitiesOnly=yes -o BatchMode=yes ' if pinggy_key else ""
     commands = {
         "cloudflared": (
             f"cl tunnel --url http://127.0.0.1:{port} --no-autoupdate",
@@ -129,9 +154,9 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
             "Backup 1 - long session",
         ),
         "pinggy": (
-            f"ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -p 80 -R0:127.0.0.1:{port} a.pinggy.io",
+            f"ssh -T -p 443 {pinggy_auth}-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes -R0:127.0.0.1:{port} a.pinggy.io",
             "Pinggy",
-            r"https://[\w.-]+\.(?:pinggy-free|pinggy)\.link",
+            r"https://[\w.-]+\.(?:pinggy-free\.link|pinggy\.link|free\.pinggy\.net)",
             "Backup 2 - auto-renews",
         ),
         "ngrok": (

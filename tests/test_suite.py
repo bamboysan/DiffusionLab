@@ -33,6 +33,7 @@ from core.drive import (
     SettingsSyncWatcher,
     _merge_dir_no_overwrite,
     backup_webui_settings,
+    get_drive_root,
     refresh_drive_links,
     restore_webui_settings,
     sync_google_drive,
@@ -850,13 +851,16 @@ class ProjectIntegrityTests(unittest.TestCase):
                 assert mgr is not None
                 pinggy_spec = next(t for t in mgr.tunnel_list if t["name"] == "Pinggy")
                 self.assertIn("UserKnownHostsFile=/dev/null", pinggy_spec["command"])
+                self.assertIn("-T -p 443", pinggy_spec["command"])
+                self.assertIn("BatchMode=yes", pinggy_spec["command"])
                 for sample in (
                     "https://rnxyz.run.pinggy-free.link",
                     "https://abc123.a.free.pinggy.link",
                     "https://xyz999.a.pinggy.link",
+                    "https://hoxwy-103-186-58-82.free.pinggy.net",
                 ):
                     self.assertIsNotNone(pinggy_spec["pattern"].search(sample), msg=sample)
-                self.assertIsNone(pinggy_spec["pattern"].search("https://pinggy.io/docs"))
+                self.assertIsNone(pinggy_spec["pattern"].search("https://dashboard.pinggy.io"))
 
         ngrok_re = re.compile(r"https://[\w.-]+\.ngrok(?:-free)?\.(?:app|io|dev)")
         for sample in (
@@ -866,6 +870,18 @@ class ProjectIntegrityTests(unittest.TestCase):
         ):
             self.assertIsNotNone(ngrok_re.search(sample), msg=sample)
         self.assertIsNone(ngrok_re.search("https://dashboard.ngrok.com/get-started"))
+
+    def test_blank_drive_folder_and_url_encoded_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            my_drive = Path(tmp) / "MyDrive"
+            my_drive.mkdir()
+            self.assertEqual(get_drive_root(drive_folder="   ", my_drive_override=my_drive), my_drive / "DiffusionLab")
+            self.assertEqual(get_drive_root(drive_folder="/", my_drive_override=my_drive), my_drive / "DiffusionLab")
+
+            spec = parse_download_spec("https://huggingface.co/org/repo/resolve/main/My%20Model%20v2.safetensors", cwd=my_drive)
+            self.assertIsNotNone(spec)
+            assert spec is not None
+            self.assertEqual(spec[2], "My Model v2.safetensors")
 
     def test_setup_partial_aria2_file_not_skipped_and_reforge_old_branch(self) -> None:
         self.assertEqual(WEBUI_REGISTRY["ReForge-old"]["branch"], "main-pre-newbackend")

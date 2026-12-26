@@ -62,6 +62,7 @@ def ensure_system_packages() -> None:
         "ffmpeg": "ffmpeg",
         "unzip": "unzip",
         "curl": "curl",
+        "ssh": "openssh-client",
     }
     missing = [pkg for binary, pkg in required.items() if shutil.which(binary) is None]
     if missing and shutil.which("apt-get"):

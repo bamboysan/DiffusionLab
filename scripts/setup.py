@@ -231,6 +231,7 @@ def run_setup(args: argparse.Namespace) -> int:
     else:
         os.environ.pop("HF_TOKEN", None)
 
+    args.drive_folder = (args.drive_folder or "").strip().strip("/") or "DiffusionLab"
     os.environ["DIFFUSIONLAB_REPO_DIR"] = str(REPO_ROOT)
 
     save_state(

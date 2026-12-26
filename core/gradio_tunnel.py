@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import select
 import signal
 import stat
 import subprocess
@@ -69,18 +70,21 @@ class GradioTunnel:
         BINARY_DIR.mkdir(parents=True, exist_ok=True)
         resp = requests.get(BINARY_URL, timeout=30)
         resp.raise_for_status()
-        BINARY_PATH.write_bytes(resp.content)
-        BINARY_PATH.chmod(BINARY_PATH.stat().st_mode | stat.S_IEXEC)
+        tmp_path = BINARY_PATH.with_name(f".{BINARY_PATH.name}.{os.getpid()}.tmp")
+        tmp_path.write_bytes(resp.content)
 
         expected = CHECKSUMS.get(BINARY_URL)
         if expected:
             sha = hashlib.sha256()
-            with BINARY_PATH.open("rb") as fh:
+            with tmp_path.open("rb") as fh:
                 for chunk in iter(lambda: fh.read(CHUNK_SIZE * sha.block_size), b""):
                     sha.update(chunk)
             if sha.hexdigest() != expected:
-                BINARY_PATH.unlink(missing_ok=True)
+                tmp_path.unlink(missing_ok=True)
                 raise RuntimeError(f"Checksum mismatch for {BINARY_URL}")
+
+        tmp_path.chmod(tmp_path.stat().st_mode | stat.S_IEXEC)
+        os.replace(tmp_path, BINARY_PATH)
         return BINARY_PATH
 
     def kill(self) -> None:
@@ -128,6 +132,11 @@ class GradioTunnel:
         assert self.proc is not None and self.proc.stdout is not None
 
         while time.monotonic() < deadline:
+            if os.name != "nt":
+                remaining = max(0.05, deadline - time.monotonic())
+                ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
+                if not ready:
+                    break
             raw = self.proc.stdout.readline()
             if not raw:
                 if self.proc.poll() is not None:
@@ -143,6 +152,7 @@ class GradioTunnel:
             if "login to server failed" in line:
                 break
 
+        self.kill()
         raise RuntimeError("Could not establish Gradio tunnel:\n" + "\n".join(logs))
 
 

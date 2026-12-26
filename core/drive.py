@@ -80,7 +80,8 @@ def get_drive_root(drive_folder: str | None = None, my_drive_override: Path | No
     my_drive = my_drive_override or (DRIVE_MOUNT_POINT / "MyDrive")
     if not my_drive.exists():
         return None
-    folder = (drive_folder or load_state().get("drive_folder") or "DiffusionLab").strip("/")
+    raw_folder = drive_folder if drive_folder is not None else load_state().get("drive_folder")
+    folder = str(raw_folder or "").strip().strip("/") or "DiffusionLab"
     return my_drive / folder
 
 
@@ -390,7 +391,8 @@ def sync_google_drive(
     if my_drive is None:
         return None
 
-    drive_root = my_drive / drive_folder.strip("/")
+    folder = (drive_folder or "").strip().strip("/") or "DiffusionLab"
+    drive_root = my_drive / folder
     drive_root.mkdir(parents=True, exist_ok=True)
     log_info(f"Syncing Drive folder: {drive_root}")
 

@@ -397,12 +397,12 @@ def parse_download_spec(line: str, cwd: Path | None = None) -> tuple[str, Path, 
         if is_dir_hint(arg):
             dest_dir = Path(arg).expanduser()
             if not (kind["civitai"] or kind["gdrive"]):
-                filename = Path(urlparse(url).path).name or None
+                filename = unquote(Path(urlparse(url).path).name) or None
         else:
             filename = arg
     else:
         if not (kind["civitai"] or kind["gdrive"]):
-            filename = Path(urlparse(url).path).name or None
+            filename = unquote(Path(urlparse(url).path).name) or None
 
     if not dest_dir.is_absolute():
         dest_dir = (base_cwd / dest_dir).resolve()
@@ -832,7 +832,7 @@ def download_url(url: str, dest_dir: Path, filename: str | None = None) -> bool:
     resolved_dir = Path(dest_dir).expanduser().resolve()
     kind = classify_url(clean_url)
     if not safe_name and not (kind["civitai"] or kind["gdrive"]):
-        safe_name = Path(urlparse(clean_url).path).name or None
+        safe_name = unquote(Path(urlparse(clean_url).path).name) or None
     if kind["civitai"] or kind["huggingface"] or kind["github"]:
         return _download_aria2(clean_url, resolved_dir, safe_name)
     if kind["gdrive"]:
