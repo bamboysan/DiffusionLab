@@ -610,7 +610,14 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
 
     try:
         for attempt in range(1, max_attempts + 1):
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
             captured: list[str] = []
             errors: list[str] = []
             printed_progress = False
@@ -743,6 +750,8 @@ def _download_gdrive(url: str, dest_dir: Path, filename: str | None) -> bool:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
         assert proc.stdout is not None
@@ -809,6 +818,8 @@ def _download_curl(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         _, stderr = proc.communicate()
         if proc.returncode == 0:
@@ -917,6 +928,8 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         if proc.returncode != 0:
             log_error(f"Failed to clone {repo_url}")

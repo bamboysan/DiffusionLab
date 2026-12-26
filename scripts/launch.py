@@ -411,6 +411,8 @@ def run_launch(args: argparse.Namespace) -> int:
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
             "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
             "bufsize": 1,
         }
         if os.name != "nt":

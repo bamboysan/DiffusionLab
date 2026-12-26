@@ -130,11 +130,27 @@ def _pip_install(packages: list[str], cwd: Path | None = None) -> bool:
     use_uv = shutil.which("uv") is not None
     if use_uv:
         cmd = ["uv", "pip", "install", "--python", sys.executable, "--quiet", *packages]
-        proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if proc.returncode == 0:
             return True
     cmd = [sys.executable, "-m", "pip", "install", "-q", *packages]
-    proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     if proc.returncode != 0:
         print(f"[WARN] Dependency install issue ({' '.join(packages[:2])}):")
         for err_line in proc.stdout.splitlines()[-3:]:
@@ -186,6 +202,8 @@ def run_install_script(script_path: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         print(f"[WARN] {script_path.parent.name}/install.py exited with code {proc.returncode}")
@@ -231,16 +249,14 @@ def check_comfyui_dependencies(comfy_root: Path | None = None, force: bool = Fal
         install_requirements_file(main_req)
 
     nodes_dir = root / "custom_nodes"
-    if not nodes_dir.exists():
-        return
-
-    for node in sorted(nodes_dir.iterdir()):
-        if not node.is_dir():
-            continue
-        if node.name.startswith(".") or node.name.endswith(".disabled") or node.name == "__pycache__":
-            continue
-        install_requirements_file(node / "requirements.txt")
-        run_install_script(node / "install.py")
+    if nodes_dir.exists():
+        for node in sorted(nodes_dir.iterdir()):
+            if not node.is_dir():
+                continue
+            if node.name.startswith(".") or node.name.endswith(".disabled") or node.name == "__pycache__":
+                continue
+            install_requirements_file(node / "requirements.txt")
+            run_install_script(node / "install.py")
 
     try:
         cache_file.write_text(fingerprint, encoding="utf-8")

@@ -156,7 +156,6 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
     activate_python_env(ui)
 
     if is_kaggle():
-        _run_quiet("pip install -q ipywidgets jupyterlab_widgets --upgrade")
         _run_quiet("rm -f /usr/lib/python3.10/sitecustomize.py")
 
     log_ok(f"Python {version} runtime ready")
