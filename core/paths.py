@@ -120,7 +120,7 @@ class WorkspacePaths:
     tmp_ckpt: Path
     tmp_lora: Path
     tmp_controlnet: Path
-    controlnet_widget: Path
+    download_ui: Path
 
     def ensure_dirs(self) -> None:
         ensure_tmp_dirs()
@@ -166,8 +166,7 @@ class WorkspacePaths:
             "TMP_CKPT": self.tmp_ckpt,
             "TMP_LORA": self.tmp_lora,
             "TMP_ControlNet": self.tmp_controlnet,
-            "ControlNet_Widget": self.controlnet_widget,
-            "Controlnet_Widget": self.controlnet_widget,
+            "Download_UI": self.download_ui,
         }
 
 
@@ -215,7 +214,7 @@ def resolve_paths(ui: str, home: Path | None = None, repo: Path | None = None) -
         tmp_ckpt=TMP_DIR / "ckpt",
         tmp_lora=TMP_DIR / "lora",
         tmp_controlnet=TMP_DIR / "controlnet",
-        controlnet_widget=repo_dir / "core" / "controlnet" / "widget.py",
+        download_ui=repo_dir / "core" / "model_downloader_ui.py",
     )
 
 

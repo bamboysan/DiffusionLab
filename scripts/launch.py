@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.downloader import log_error, log_info, log_warn
+from core.drive import get_drive_root, refresh_drive_links
 from core.encryption import DEFAULT_ENCRYPTION_KEY
 from core.env import activate_python_env, get_python_executable, install_tunnel_binaries
 from core.paths import ensure_tmp_dirs, is_kaggle, load_state, resolve_paths
@@ -215,6 +216,11 @@ def run_launch(args: argparse.Namespace) -> int:
     install_tunnel_binaries(REPO_ROOT)
     ensure_tmp_dirs()
     _clean_checkpoints(paths.webui)
+
+    if state.get("gdrive") or get_drive_root() is not None:
+        linked = refresh_drive_links(paths)
+        if linked:
+            log_info(f"Synced {linked} direct model file(s) from Google Drive")
 
     spec = WEBUI_REGISTRY[ui]
     python_exe = get_python_executable(ui)

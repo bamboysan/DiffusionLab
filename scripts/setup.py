@@ -25,7 +25,7 @@ from core.downloader import (
     log_warn,
     register_download_magics,
 )
-from core.drive import sync_google_drive
+from core.drive import DRIVE_MODEL_FOLDERS, get_drive_root, sync_google_drive
 from core.env import (
     ensure_system_packages,
     install_dotnet_for_swarm,
@@ -42,9 +42,7 @@ from core.paths import (
     save_state,
 )
 from core.registry import (
-    ADETAILER_BASE_MODELS,
     BASE_UPSCALERS,
-    EMBEDDINGS_XL_ZIP,
     FACERESTORE_MODELS,
     SDXL_VAE_URL,
     TMP_DIR,
@@ -146,22 +144,11 @@ def _install_upscalers(paths: WorkspacePaths) -> None:
         download_file(f"{url} {paths.upscalers} {filename}")
 
 
-def _install_base_assets(paths: WorkspacePaths) -> None:
-    log_info("Downloading base VAE and embeddings")
+def _install_default_vae(paths: WorkspacePaths) -> None:
+    log_info("Downloading default SDXL VAE (fp16-fix)")
     vae_url, vae_name = SDXL_VAE_URL
     if not (paths.vae / vae_name).exists():
         download_file(f"{vae_url} {paths.vae} {vae_name}")
-
-    emb_zip = TMP_DIR / "embeddingsXL.zip"
-    if not any(paths.embeddings.glob("*.safetensors")) and not any(paths.embeddings.glob("*.pt")):
-        if download_file(f"{EMBEDDINGS_XL_ZIP} {TMP_DIR} embeddingsXL.zip"):
-            subprocess.run(
-                ["unzip", "-qo", str(emb_zip), "-d", str(paths.embeddings)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            emb_zip.unlink(missing_ok=True)
 
     if paths.ui == "ComfyUI" and paths.facerestore is not None:
         paths.facerestore.mkdir(parents=True, exist_ok=True)
@@ -169,13 +156,6 @@ def _install_base_assets(paths: WorkspacePaths) -> None:
             fname = Path(url).name
             if not (paths.facerestore / fname).exists():
                 download_file(f"{url} {paths.facerestore} {fname}")
-
-    if paths.adetailer is not None and WEBUI_REGISTRY[paths.ui]["family"] == "a1111_forge":
-        paths.adetailer.mkdir(parents=True, exist_ok=True)
-        for url in ADETAILER_BASE_MODELS:
-            fname = Path(url).name
-            if not (paths.adetailer / fname).exists():
-                download_file(f"{url} {paths.adetailer} {fname}")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -191,7 +171,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--drive-folder", default="BamboyAI", help="Folder name inside Google Drive MyDrive")
     parser.add_argument("--no-extensions", action="store_true", help="Skip installing default extensions/custom nodes")
     parser.add_argument("--no-upscalers", action="store_true", help="Skip downloading default upscalers")
-    parser.add_argument("--no-base-assets", action="store_true", help="Skip downloading SDXL VAE, embeddings, and base ADetailer models")
+    parser.add_argument("--no-sdxl-vae", action="store_true", help="Skip downloading default SDXL VAE fp16-fix")
     parser.add_argument("--native-env", action="store_true", help="Use native uv/venv instead of prebuilt Python runtime archive")
     parser.add_argument("--keep-output", action="store_true", help="Keep full installer log instead of clearing notebook cell")
     args, _ = parser.parse_known_args(argv)
@@ -264,8 +244,8 @@ def run_setup(args: argparse.Namespace) -> int:
 
     install_tunnel_binaries(REPO_ROOT)
 
-    if not args.no_base_assets:
-        _install_base_assets(paths)
+    if not args.no_sdxl_vae:
+        _install_default_vae(paths)
 
     if not args.no_upscalers:
         _install_upscalers(paths)
@@ -273,6 +253,7 @@ def run_setup(args: argparse.Namespace) -> int:
     if not args.no_extensions:
         _install_extensions(paths)
 
+    drive_root = None
     if args.gdrive:
         custom_links = None
         raw_custom = os.environ.get("BAMBOY_CUSTOM_LINKS")
@@ -281,7 +262,7 @@ def run_setup(args: argparse.Namespace) -> int:
                 custom_links = json.loads(raw_custom)
             except Exception:
                 log_warn("Could not parse BAMBOY_CUSTOM_LINKS JSON; skipping custom links.")
-        sync_google_drive(paths, drive_folder=args.drive_folder, custom_links=custom_links)
+        drive_root = sync_google_drive(paths, drive_folder=args.drive_folder, custom_links=custom_links)
 
     export_paths_to_ipython(ui)
     register_download_magics()
@@ -300,8 +281,12 @@ def run_setup(args: argparse.Namespace) -> int:
     print(f"Directory    : {paths.webui}")
     print(f"Default Port : {spec['port']}")
     print(f"Default Args : {spec['default_args']}")
-    print(f"Google Drive : {'Enabled (' + args.drive_folder + ')' if args.gdrive else 'Disabled'}")
-    print("Paths        : $CKPT  $LORA  $VAE  $TE  $ControlNet  $ADetailer  $Upscalers  $Embeddings")
+    print(f"Default VAE  : sdxl_vae.safetensors ({'Installed' if not args.no_sdxl_vae else 'Skipped'})")
+    if drive_root is not None:
+        print(f"Google Drive : {drive_root}")
+        print(f"Drive Folders: {', '.join(DRIVE_MODEL_FOLDERS)}")
+    else:
+        print("Google Drive : Disabled")
     print("----------------------------")
     return 0
 

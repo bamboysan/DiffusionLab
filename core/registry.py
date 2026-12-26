@@ -531,12 +531,8 @@ BASE_UPSCALERS: tuple[str, ...] = (
     "https://huggingface.co/gutris1/webui/resolve/main/misc/4x-UltraSharp.pth",
     "https://huggingface.co/gutris1/webui/resolve/main/misc/4x-AnimeSharp.pth",
     "https://huggingface.co/gutris1/webui/resolve/main/misc/4x_NMKD-Superscale-SP_178000_G.pth",
-    "https://huggingface.co/uwg/upscaler/resolve/main/ESRGAN/8x_NMKD-Superscale_150000_G.pth",
-    "https://huggingface.co/gutris1/webui/resolve/main/misc/4x_RealisticRescaler_100000_G.pth",
     "https://huggingface.co/gutris1/webui/resolve/main/misc/8x_RealESRGAN.pth",
     "https://huggingface.co/gutris1/webui/resolve/main/misc/4x_foolhardy_Remacri.pth",
-    "https://huggingface.co/subby2006/NMKD-YandereNeoXL/resolve/main/4x_NMKD-YandereNeoXL_200k.pth",
-    "https://huggingface.co/subby2006/NMKD-UltraYandere/resolve/main/4x_NMKD-UltraYandere_300k.pth",
 )
 
 SDXL_VAE_URL = (
@@ -544,16 +540,9 @@ SDXL_VAE_URL = (
     "sdxl_vae.safetensors",
 )
 
-EMBEDDINGS_XL_ZIP = "https://huggingface.co/gutris1/webui/resolve/main/misc/embeddingsXL.zip"
-
 FACERESTORE_MODELS: tuple[str, ...] = (
     "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth",
     "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth",
-)
-
-ADETAILER_BASE_MODELS: tuple[str, ...] = (
-    "https://huggingface.co/Bingsu/adetailer/resolve/main/face_yolov8n.pt",
-    "https://huggingface.co/Bingsu/adetailer/resolve/main/hand_yolov8n.pt",
 )
 
 

@@ -192,6 +192,23 @@ def set_tokens(line: str = "") -> None:
     log_ok(f"Updated tokens: {', '.join(updates.keys())}")
 
 
+def sync_drive_magic(_line: str = "") -> None:
+    """Refresh Google Drive symlinks so newly uploaded manual files are visible in the WebUI."""
+    from core.drive import get_drive_root, refresh_drive_links
+
+    ui = load_state().get("ui")
+    if not ui:
+        log_warn("No active WebUI found.")
+        return
+    drive_root = get_drive_root()
+    if drive_root is None:
+        log_warn("Google Drive is not mounted.")
+        return
+    paths = resolve_paths(ui)
+    linked = refresh_drive_links(paths)
+    log_ok(f"Drive synced ({drive_root}, {linked} direct file link(s))")
+
+
 def register_utility_magics() -> None:
     """Register all Bamboy utility line magics in IPython."""
     try:
@@ -206,5 +223,6 @@ def register_utility_magics() -> None:
         ip.register_magic_function(zip_output, "line", "zip_output")
         ip.register_magic_function(update_webui, "line", "update_webui")
         ip.register_magic_function(set_tokens, "line", "set_tokens")
+        ip.register_magic_function(sync_drive_magic, "line", "sync_drive")
     except Exception:
         pass
