@@ -46,8 +46,33 @@ def show_storage(_line: str = "") -> None:
         )
 
 
+def _walk_files(root: Path) -> list[Path]:
+    """Walk all files under root, reliably following symlinked directories across Python 3.10-3.13."""
+    results: list[Path] = []
+    if not root.exists():
+        return results
+    visited_dirs: set[tuple[int, int]] = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        try:
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in visited_dirs:
+                dirnames[:] = []
+                continue
+            visited_dirs.add(key)
+        except OSError:
+            continue
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d != "__pycache__")
+        base = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            results.append(base / fname)
+    return results
+
+
 def list_models(_line: str = "") -> None:
-    """List installed model files across active WebUI model directories."""
+    """List installed model files across active WebUI model directories (including Drive links)."""
     ui = load_state().get("ui")
     if not ui:
         log_warn("No active WebUI found. Run setup first.")
@@ -63,20 +88,26 @@ def list_models(_line: str = "") -> None:
         ("ADetailer", paths.adetailer),
         ("Upscalers", paths.upscalers),
         ("Embeddings", paths.embeddings),
+        ("Diffusion Models", paths.diffusion_models),
+        ("UNET", paths.unet),
     ]
 
     print(f"--- Installed Models ({ui}) ---")
     for label, directory in sections:
         if directory is None or not directory.exists():
             continue
-        files = sorted(
-            f for f in directory.rglob("*")
-            if f.is_file() and f.suffix.lower() in WEIGHT_EXTENSIONS
-        )
+        files = [
+            f for f in _walk_files(directory)
+            if f.suffix.lower() in WEIGHT_EXTENSIONS
+        ]
         print(f"{label} ({len(files)}):")
         for f in files:
             rel = f.relative_to(directory)
-            print(f"  - {rel} ({_format_bytes(f.stat().st_size)})")
+            try:
+                sz = _format_bytes(f.stat().st_size)
+            except OSError:
+                sz = "?"
+            print(f"  - {rel} ({sz})")
 
 
 def clean_cache(_line: str = "") -> None:
@@ -113,8 +144,8 @@ def zip_output(line: str = "") -> None:
 
     name = line.strip() or f"{ui.lower()}_output"
     files = [
-        f for f in sorted(paths.output.rglob("*"))
-        if f.is_file() and f.suffix.lower() not in ZIP_SKIP_EXTENSIONS
+        f for f in _walk_files(paths.output)
+        if f.suffix.lower() not in ZIP_SKIP_EXTENSIONS
     ]
     if not files:
         log_warn("No output files to archive.")
@@ -226,6 +257,29 @@ def backup_settings_magic(_line: str = "") -> None:
     log_ok(f"Settings backup complete ({saved} file(s) updated in {drive_root / 'settings'})")
 
 
+def show_tunnels(_line: str = "") -> None:
+    """Display the latest recorded public tunnel URLs for the active session."""
+    import json
+    from core.paths import get_state_dir
+
+    tunnels_file = get_state_dir() / "tunnels.json"
+    if not tunnels_file.exists():
+        log_info("No active tunnel URLs recorded yet. Run Launch first.")
+        return
+    try:
+        data = json.loads(tunnels_file.read_text(encoding="utf-8"))
+    except Exception:
+        log_warn("Could not read tunnel state file.")
+        return
+    if not data:
+        log_info("No active tunnel URLs recorded.")
+        return
+    print("--- Active Tunnel URLs ---")
+    for name, url in data.items():
+        print(f"  {name:<11} : {url}")
+    print("--------------------------")
+
+
 def register_utility_magics() -> None:
     """Register all DiffusionLab utility line magics in IPython."""
     try:
@@ -242,5 +296,6 @@ def register_utility_magics() -> None:
         ip.register_magic_function(set_tokens, "line", "set_tokens")
         ip.register_magic_function(sync_drive_magic, "line", "sync_drive")
         ip.register_magic_function(backup_settings_magic, "line", "backup_settings")
+        ip.register_magic_function(show_tunnels, "line", "tunnels")
     except Exception:
         pass

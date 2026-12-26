@@ -46,7 +46,7 @@ CATEGORY_LABELS: dict[str, str] = {
 
 
 def parse_url_entries(raw_text: str) -> list[tuple[str, str | None]]:
-    """Parse one or more URLs separated by commas, semicolons, or newlines.
+    """Parse one or more URLs separated by commas, semicolons, newlines, or spaces.
 
     Supports optional custom filename via:
       - 'https://... | custom_name.safetensors'
@@ -55,7 +55,7 @@ def parse_url_entries(raw_text: str) -> list[tuple[str, str | None]]:
     if not raw_text or not raw_text.strip():
         return []
 
-    chunks = re.split(r"[\n;]+|,(?=\s*https?://)", raw_text.strip())
+    chunks = re.split(r"[\n;]+|,(?=\s*https?://)|\s+(?=https?://)", raw_text.strip())
     entries: list[tuple[str, str | None]] = []
 
     for chunk in chunks:
@@ -156,6 +156,19 @@ def _resolve_target_dir(
     return mapping.get(category)
 
 
+def _normalize_preset_mode(raw_mode: str) -> str:
+    m = (raw_mode or "download only").strip().lower()
+    if m in ("clear saved preset", "clear", "clear_preset"):
+        return "clear"
+    if m in ("show saved preset", "show", "show_preset"):
+        return "show"
+    if m in ("download & save preset", "save", "save_and_download"):
+        return "save"
+    if m in ("download from saved preset", "from_preset", "load_preset"):
+        return "from_preset"
+    return "download_only"
+
+
 def execute_batch(
     payload: dict[str, Any],
     paths: WorkspacePaths,
@@ -163,11 +176,18 @@ def execute_batch(
 ) -> tuple[int, int]:
     """Execute download/preset workflow from a structured Colab form payload."""
     save_to = str(payload.get("save_to", "Google Drive")).strip().lower()
-    preset_mode = str(payload.get("preset_mode", "Download Only")).strip().lower()
-    use_drive = "drive" in save_to and drive_root is not None and drive_root.exists()
-    preset_file = get_preset_file(drive_root=drive_root if use_drive else None)
+    mode = _normalize_preset_mode(str(payload.get("preset_mode", "Download Only")))
+    drive_available = drive_root is not None and drive_root.exists()
+    wants_drive = "drive" in save_to
+    use_drive = wants_drive and drive_available
 
-    if "clear" in preset_mode:
+    if wants_drive and not drive_available:
+        log_warn("Google Drive is not mounted; saving downloads to Local (Session).")
+
+    # Presets always live in Google Drive whenever Drive is mounted, even if Save_To is Local
+    preset_file = get_preset_file(drive_root=drive_root if drive_available else None)
+
+    if mode == "clear":
         if preset_file.exists():
             preset_file.unlink()
             log_ok(f"Preset cleared: {preset_file}")
@@ -175,7 +195,7 @@ def execute_batch(
             log_info("No saved preset found.")
         return 0, 0
 
-    if "show" in preset_mode:
+    if mode == "show":
         saved = load_preset(preset_file)
         total = sum(len(v) for v in saved.values())
         print(f"--- Saved Preset ({preset_file}) ---")
@@ -195,12 +215,15 @@ def execute_batch(
         for key in CATEGORY_KEYS
     }
 
-    if "save" in preset_mode:
-        merged = merge_preset_entries(load_preset(preset_file), incoming)
-        save_preset(preset_file, merged)
-        log_ok(f"Preset saved: {preset_file}")
+    if mode == "save":
+        if any(incoming.values()):
+            merged = merge_preset_entries(load_preset(preset_file), incoming)
+            save_preset(preset_file, merged)
+            log_ok(f"Preset saved: {preset_file}")
+        else:
+            log_warn("No new URLs entered to save to preset.")
 
-    if "from saved" in preset_mode or "load" in preset_mode:
+    if mode == "from_preset":
         saved = load_preset(preset_file)
         merged = merge_preset_entries(saved, incoming)
         work_map: dict[str, list[tuple[str, str | None]]] = {

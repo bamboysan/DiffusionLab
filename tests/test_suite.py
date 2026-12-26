@@ -29,11 +29,14 @@ from core.drive import (
     sync_google_drive,
 )
 from core.env import build_webui_subprocess_env
+from core.gradio_tunnel import GradioTunnel
 from core.paths import get_colab_secret, get_tokens, resolve_paths
 from core.registry import PYTHON_ENVS, SDXL_VAE_URL, WEBUI_ORDER, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
+from core.utils import _walk_files
 from scripts.comfy_deps import compute_deps_fingerprint, parse_requirement_line
 from scripts.download_models import (
+    _normalize_preset_mode,
     execute_batch,
     get_preset_file,
     load_preset,
@@ -174,12 +177,21 @@ class ProjectIntegrityTests(unittest.TestCase):
         parsed = parse_url_entries(
             "https://civitai.com/models/111 | custom_a.safetensors, "
             "https://civitai.com/models/222; "
-            "https://huggingface.co/org/repo/resolve/main/c.safetensors"
+            "https://huggingface.co/org/repo/resolve/main/c.safetensors "
+            "https://civitai.com/models/333"
         )
-        self.assertEqual(len(parsed), 3)
+        self.assertEqual(len(parsed), 4)
         self.assertEqual(parsed[0], ("https://civitai.com/models/111", "custom_a.safetensors"))
         self.assertEqual(parsed[1], ("https://civitai.com/models/222", None))
         self.assertEqual(parsed[2][0], "https://huggingface.co/org/repo/resolve/main/c.safetensors")
+        self.assertEqual(parsed[3], ("https://civitai.com/models/333", None))
+
+        # Strict mode isolation: 'Download Only' must NOT trigger preset save or preset load
+        self.assertEqual(_normalize_preset_mode("Download Only"), "download_only")
+        self.assertEqual(_normalize_preset_mode("Download & Save Preset"), "save")
+        self.assertEqual(_normalize_preset_mode("Download from Saved Preset"), "from_preset")
+        self.assertEqual(_normalize_preset_mode("Show Saved Preset"), "show")
+        self.assertEqual(_normalize_preset_mode("Clear Saved Preset"), "clear")
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -211,15 +223,28 @@ class ProjectIntegrityTests(unittest.TestCase):
             self.assertEqual(len(saved["loras"]), 2)
             self.assertEqual(len(saved["extensions"]), 1)
 
-            # Re-run from saved preset with empty form fields
-            empty_payload = {"save_to": "Google Drive", "preset_mode": "Download from Saved Preset"}
+            # 'Download Only' with 1 new link must download ONLY that 1 link (not the 4 preset items)
+            only_payload = {
+                "save_to": "Local (Session)",
+                "preset_mode": "Download Only",
+                "vae": "https://huggingface.co/org/repo/resolve/main/new_vae.safetensors",
+            }
+            with mock.patch("scripts.download_models.download_url", return_value=True) as m_dl_only:
+                ok_only, fail_only = execute_batch(only_payload, paths=paths, drive_root=drive_root)
+                self.assertEqual((ok_only, fail_only), (1, 0))
+                self.assertEqual(m_dl_only.call_count, 1)
+                self.assertEqual(m_dl_only.call_args.kwargs["dest_dir"], paths.vae)
+
+            # 'Download from Saved Preset' into Local (Session) must still read Drive preset without overwriting it
+            mtime_before = preset_path.stat().st_mtime
+            local_from_preset = {"save_to": "Local (Session)", "preset_mode": "Download from Saved Preset"}
             with mock.patch("scripts.download_models.download_url", return_value=True) as m_dl2, \
-                 mock.patch("scripts.download_models.clone_repo", return_value=True) as m_cl2, \
-                 mock.patch("scripts.download_models.refresh_drive_links", return_value=0):
-                ok2, fail2 = execute_batch(empty_payload, paths=paths, drive_root=drive_root)
+                 mock.patch("scripts.download_models.clone_repo", return_value=True) as m_cl2:
+                ok2, fail2 = execute_batch(local_from_preset, paths=paths, drive_root=drive_root)
                 self.assertEqual((ok2, fail2), (4, 0))
                 self.assertEqual(m_dl2.call_count, 3)
                 self.assertEqual(m_cl2.call_count, 1)
+                self.assertEqual(preset_path.stat().st_mtime, mtime_before)
 
             # Clear preset
             execute_batch({"save_to": "Google Drive", "preset_mode": "Clear Saved Preset"}, paths=paths, drive_root=drive_root)
@@ -468,6 +493,35 @@ class ProjectIntegrityTests(unittest.TestCase):
             port=7801,
         )
         self.assertIn("--host 127.0.0.1", swarm_cmd)
+
+    def test_aria2_falls_back_to_curl_and_walk_files_skips_hidden(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            (dest / "nested").mkdir()
+            (dest / "nested" / "model.safetensors").write_bytes(b"123")
+            (dest / ".hidden").mkdir()
+            (dest / ".hidden" / "secret.safetensors").write_bytes(b"456")
+
+            walked = _walk_files(dest)
+            self.assertEqual([p.name for p in walked], ["model.safetensors"])
+
+            with mock.patch("core.downloader.shutil.which", return_value=None), \
+                 mock.patch("core.downloader._download_curl", return_value=True) as m_curl:
+                ok = _download_aria2(
+                    "https://huggingface.co/org/repo/resolve/main/test.safetensors",
+                    dest,
+                    "test.safetensors",
+                )
+                self.assertTrue(ok)
+                m_curl.assert_called_once()
+
+    def test_gradio_tunnel_wait_returns_exit_code(self) -> None:
+        t = GradioTunnel("example.com", 7000, "127.0.0.1", 7860, "tok")
+        self.assertEqual(t.wait(), 1)
+        fake_proc = mock.MagicMock()
+        fake_proc.wait.return_value = 2
+        t.proc = fake_proc
+        self.assertEqual(t.wait(), 2)
 
 
 if __name__ == "__main__":

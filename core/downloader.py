@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -488,6 +489,10 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
     if client:
         client.fetch_extras_async(dest_dir, final_name)
 
+    if shutil.which("aria2c") is None:
+        log_warn("aria2c not found; falling back to curl.")
+        return _download_curl(resolved_url, dest_dir, final_name, headers=extra_headers)
+
     cmd = [
         "aria2c",
         *extra_headers,
@@ -628,10 +633,19 @@ def _download_gdrive(url: str, dest_dir: Path, filename: str | None) -> bool:
         return False
 
 
-def _download_curl(url: str, dest_dir: Path, filename: str | None) -> bool:
+def _download_curl(
+    url: str,
+    dest_dir: Path,
+    filename: str | None,
+    headers: list[str] | None = None,
+) -> bool:
     dest_dir.mkdir(parents=True, exist_ok=True)
     label = filename or Path(urlparse(url).path).name or "download"
-    cmd = ["curl", "-fSL", "--progress-bar", url]
+    cmd = ["curl", "-fSL", "--progress-bar"]
+    for h in headers or ():
+        if h.startswith("--header="):
+            cmd.extend(["-H", h[len("--header="):]])
+    cmd.append(url)
     if filename:
         cmd.extend(["-o", str(dest_dir / filename)])
     else:

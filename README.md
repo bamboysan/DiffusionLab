@@ -89,7 +89,7 @@ Tokens are optional and never written into source files. DiffusionLab resolves c
 After **Setup**, these variables and IPython magics are available in any cell:
 
 - **Path Variables:** `$WebUI`, `$Models`, `$CKPT`, `$LORA`, `$VAE`, `$TE`, `$ControlNet`, `$ADetailer`, `$Upscalers`, `$Embeddings`, `$UNET`, `$CLIP`, `$DiffusionModels`, `$Extensions`, `$WebUI_Output`
-- **Magics:** `%download`, `%clone`, `%storage`, `%list_models`, `%sync_drive`, `%backup_settings`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
+- **Magics:** `%download`, `%clone`, `%storage`, `%list_models`, `%tunnels`, `%sync_drive`, `%backup_settings`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
 
 ## Project Structure
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -84,8 +85,19 @@ class GradioTunnel:
 
     def kill(self) -> None:
         if self.proc is not None and self.proc.poll() is None:
-            self.proc.terminate()
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            except Exception:
+                pass
             self.proc = None
+
+    def wait(self) -> int:
+        if self.proc is None:
+            return 1
+        return self.proc.wait()
 
     def start(self) -> str:
         binary = self.ensure_binary()
@@ -134,7 +146,7 @@ class GradioTunnel:
         raise RuntimeError("Could not establish Gradio tunnel:\n" + "\n".join(logs))
 
 
-def open_gradio_tunnel(port: int, subdomain: str | None = None) -> str:
+def open_gradio_tunnel(port: int, subdomain: str | None = None) -> tuple[GradioTunnel, str]:
     resp = requests.get(GRADIO_API_SERVER, timeout=20)
     resp.raise_for_status()
     payload = resp.json()[0]
@@ -145,7 +157,8 @@ def open_gradio_tunnel(port: int, subdomain: str | None = None) -> str:
         local_port=port,
         share_token=subdomain or secrets.token_urlsafe(32),
     )
-    return tunnel.start()
+    url = tunnel.start()
+    return tunnel, url
 
 
 def main() -> None:
@@ -159,13 +172,22 @@ def main() -> None:
     if port is None:
         parser.error("Port argument is required. Pass --port PORT or a positional port.")
 
-    url = open_gradio_tunnel(port, args.sd)
+    tunnel, url = open_gradio_tunnel(port, args.sd)
+
+    def _handle_signal(_signum, _frame) -> None:
+        tunnel.kill()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
     print(url, flush=True)
     try:
-        while True:
-            time.sleep(60)
+        rc = tunnel.wait()
+        sys.exit(rc if rc != 0 else 1)
     except KeyboardInterrupt:
-        pass
+        tunnel.kill()
+        sys.exit(0)
 
 
 if __name__ == "__main__":
