@@ -19,9 +19,6 @@ from core import PROJECT_NAME, __version__
 from core.downloader import (
     clone_repo,
     download_url,
-    log_error,
-    log_info,
-    log_warn,
     register_download_magics,
 )
 from core.drive import DRIVE_MODEL_FOLDERS, refresh_drive_links, sync_google_drive
@@ -31,6 +28,7 @@ from core.env import (
     install_python_env,
     install_tunnel_binaries,
 )
+from core.logger import log_error, log_info, log_warn
 from core.paths import (
     WorkspacePaths,
     ensure_tmp_dirs,
@@ -217,6 +215,12 @@ def run_setup(args: argparse.Namespace) -> int:
         log_warn("HuggingFace token contains whitespace; ignoring token.")
         hf_token = ""
         hf_source = ""
+
+    if civitai_source == "form" or hf_source == "form":
+        log_warn(
+            "API token passed via notebook form field; prefer Colab Secrets "
+            "(CIVITAI_API_KEY / HF_TOKEN) so credentials are never saved inside .ipynb files."
+        )
 
     if civitai_key:
         os.environ["CIVITAI_API_KEY"] = civitai_key

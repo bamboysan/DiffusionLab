@@ -21,13 +21,12 @@ if sys.version_info < (3, 10):
         f"Python 3.10+ is required; found {sys.version_info.major}.{sys.version_info.minor}."
     )
 
+import requests
+
+from core.logger import CYAN, GREEN, RESET, YELLOW
+
 StrOrPath = Union[str, Path]
 StrOrPattern = Union[str, re.Pattern]
-
-RESET = "\033[0m"
-GREEN = "\033[32m"
-YELLOW = "\033[33m"
-CYAN = "\033[36m"
 
 
 class TunnelSpec(TypedDict):
@@ -57,6 +56,8 @@ class TunnelManager:
         state_file: StrOrPath | None = None,
         auto_restart: bool = True,
         max_restarts: int = 20,
+        health_check_interval: float = 60.0,
+        max_health_failures: int = 3,
         debug: bool = False,
     ) -> None:
         self.port = port
@@ -67,12 +68,17 @@ class TunnelManager:
         self.state_file = Path(state_file) if state_file else None
         self.auto_restart = auto_restart
         self.max_restarts = max(0, max_restarts)
+        self.health_check_interval = float(health_check_interval)
+        self.max_health_failures = max(1, int(max_health_failures))
         self.debug = debug
 
         self._is_running = False
         self._windows = os.name == "nt"
         self.urls: list[tuple[str, Optional[str], str]] = []
         self.active_urls: dict[str, str] = {}
+        self._last_urls: dict[str, str] = {}
+        self._url_activated_at: dict[str, float] = {}
+        self._health_failures: dict[str, int] = {}
         self._announced: set[str] = set()
         self.urls_lock = Lock()
         self.proc_lock = Lock()
@@ -123,6 +129,24 @@ class TunnelManager:
             return False
 
     @staticmethod
+    def probe_tunnel_url(url: str, timeout: float = 8.0) -> bool:
+        """Probe a public tunnel URL; return False on network error or dead-edge HTTP codes."""
+        try:
+            with requests.get(
+                url,
+                headers={"User-Agent": "DiffusionLab-HealthProbe/1.0", "Range": "bytes=0-255"},
+                timeout=timeout,
+                allow_redirects=False,
+                stream=True,
+            ) as resp:
+                code = resp.status_code
+                if code in (404, 502, 503, 504) or code >= 520:
+                    return False
+                return 100 <= code < 500
+        except requests.RequestException:
+            return False
+
+    @staticmethod
     def wait_for(condition: Callable[[], bool], interval: float = 0.5, timeout: float | None = None) -> bool:
         start = time.monotonic()
         while True:
@@ -157,8 +181,11 @@ class TunnelManager:
         name = spec["name"]
         print_kind: str | None = None
         with self.urls_lock:
-            prev = self.active_urls.get(name)
+            prev = self._last_urls.get(name)
+            self._last_urls[name] = url
             self.active_urls[name] = url
+            self._url_activated_at[name] = time.monotonic()
+            self._health_failures[name] = 0
             if prev != url:
                 self.urls.append((url, spec.get("note"), name))
             if self.printed.is_set():
@@ -265,6 +292,12 @@ class TunnelManager:
                         proc.stdout.close()
                     except Exception:
                         pass
+                with self.urls_lock:
+                    was_active = self.active_urls.pop(name, None) is not None
+                    self._url_activated_at.pop(name, None)
+                    self._health_failures.pop(name, None)
+                if was_active:
+                    self._persist_urls()
 
             if self.stop_event.is_set() or not self.auto_restart:
                 break
@@ -343,6 +376,53 @@ class TunnelManager:
             else:
                 print(f"[INFO] Connecting in background: {', '.join(missing)}", flush=True)
 
+    def _health_worker(self) -> None:
+        """Periodically probe active public URLs and terminate zombie tunnel processes."""
+        while not self.stop_event.wait(self.health_check_interval):
+            if self.check_local_port and not self.is_port_open(self.port):
+                continue
+            now = time.monotonic()
+            with self.urls_lock:
+                targets = [
+                    (name, url)
+                    for name, url in self.active_urls.items()
+                    if (now - self._url_activated_at.get(name, now)) >= self.health_check_interval
+                ]
+            for name, url in targets:
+                if self.stop_event.is_set():
+                    return
+                if self.probe_tunnel_url(url):
+                    with self.urls_lock:
+                        if self.active_urls.get(name) == url:
+                            self._health_failures[name] = 0
+                    continue
+                if self.check_local_port and not self.is_port_open(self.port):
+                    continue
+                restart_needed = False
+                with self.urls_lock:
+                    if self.active_urls.get(name) == url:
+                        fails = self._health_failures.get(name, 0) + 1
+                        self._health_failures[name] = fails
+                        restart_needed = fails >= self.max_health_failures
+                        if restart_needed:
+                            self._health_failures[name] = 0
+                if restart_needed:
+                    print(
+                        f"{YELLOW}[WARN]{RESET} Tunnel {name} failed {self.max_health_failures} "
+                        "health probes; restarting zombie tunnel...",
+                        flush=True,
+                    )
+                    with self.proc_lock:
+                        zombie = self.processes.get(name)
+                    if zombie is not None and zombie.poll() is None:
+                        try:
+                            if not self._windows:
+                                os.killpg(os.getpgid(zombie.pid), signal.SIGTERM)
+                            else:
+                                zombie.terminate()
+                        except (ProcessLookupError, OSError):
+                            pass
+
     def __enter__(self) -> "TunnelManager":
         if self._is_running:
             raise RuntimeError("TunnelManager is already running.")
@@ -354,6 +434,9 @@ class TunnelManager:
         with self.urls_lock:
             self._announced.clear()
             self.active_urls.clear()
+            self._last_urls.clear()
+            self._url_activated_at.clear()
+            self._health_failures.clear()
             self.urls.clear()
         self._persist_urls()
 
@@ -365,6 +448,11 @@ class TunnelManager:
             worker = Thread(target=self._run_worker, args=(spec,), daemon=True)
             worker.start()
             self.jobs.append(worker)
+
+        if self.auto_restart and self.health_check_interval > 0:
+            healer = Thread(target=self._health_worker, daemon=True)
+            healer.start()
+            self.jobs.append(healer)
 
         self._is_running = True
         return self
@@ -409,8 +497,13 @@ class TunnelManager:
         for job in self.jobs:
             job.join(timeout=3)
 
-        self.urls.clear()
-        self.active_urls.clear()
+        with self.urls_lock:
+            self.urls.clear()
+            self.active_urls.clear()
+            self._last_urls.clear()
+            self._url_activated_at.clear()
+            self._health_failures.clear()
+        self._persist_urls()
         self.jobs.clear()
         self._is_running = False
 

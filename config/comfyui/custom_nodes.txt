@@ -1,6 +1,5 @@
 # Curated custom nodes for ComfyUI (verified active, archived nodes removed)
 https://github.com/Comfy-Org/ComfyUI-Manager
-https://github.com/Comfy-Org/comfy-aimdo
 https://github.com/rgthree/rgthree-comfy
 https://github.com/ltdrdata/ComfyUI-Impact-Pack
 https://github.com/ltdrdata/ComfyUI-Impact-Subpack

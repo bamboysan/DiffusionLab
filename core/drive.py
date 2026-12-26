@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 from threading import Event, Thread
 
-from core.downloader import log_info, log_ok, log_warn
+from core.logger import log_info, log_ok, log_warn
 from core.paths import WorkspacePaths, is_colab, load_state
 from core.registry import WEBUI_REGISTRY
 
@@ -50,6 +51,15 @@ SETTINGS_DIRS_BY_FAMILY: dict[str, tuple[str, ...]] = {
     "comfyui": ("user",),
     "swarmui": ("Data",),
 }
+
+# Database, lock, log, and cache entries excluded from Google Drive FUSE sync to prevent SQLite/LiteDB corruption
+SETTINGS_EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
+    {"logs", "cache", "__pycache__", ".ipynb_checkpoints", ".git"}
+)
+SETTINGS_EXCLUDED_FILE_RE = re.compile(
+    r"(?:\.(?:db|sqlite3?|ldb)(?:-(?:shm|wal|journal|log))?|\.(?:log|lock|tmp))$",
+    re.IGNORECASE,
+)
 
 
 def mount_drive(force_remount: bool = False) -> Path | None:
@@ -160,6 +170,74 @@ def _atomic_copy(src: Path, dst: Path) -> None:
     os.replace(tmp, dst)
 
 
+def _is_excluded_settings_file(name: str) -> bool:
+    return name.startswith(".") or SETTINGS_EXCLUDED_FILE_RE.search(name) is not None
+
+
+def _iter_eligible_settings_files(root_dir: Path) -> list[Path]:
+    """List persistent config/workflow files under root_dir, skipping SQLite/LiteDB/logs/caches."""
+    if not root_dir.exists() or not root_dir.is_dir():
+        return []
+    results: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if not d.startswith(".") and d.lower() not in SETTINGS_EXCLUDED_DIR_NAMES
+        )
+        base = Path(dirpath)
+        for fname in sorted(filenames):
+            if _is_excluded_settings_file(fname):
+                continue
+            candidate = base / fname
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            results.append(candidate)
+    return results
+
+
+def _sync_settings_pair(local_file: Path, drive_file: Path, prefer_drive: bool) -> bool:
+    has_drive = _is_valid_settings_file(drive_file)
+    has_local = _is_valid_settings_file(local_file)
+
+    if has_drive and (prefer_drive or not has_local):
+        _atomic_copy(drive_file, local_file)
+        return True
+    if has_drive and has_local:
+        if local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5:
+            _atomic_copy(local_file, drive_file)
+            return True
+        if drive_file.stat().st_mtime > local_file.stat().st_mtime + 0.5:
+            _atomic_copy(drive_file, local_file)
+            return True
+        return False
+    if has_local:
+        _atomic_copy(local_file, drive_file)
+        return True
+    return False
+
+
+def _backup_single_settings_file(local_file: Path, drive_file: Path) -> bool:
+    if not _is_valid_settings_file(local_file):
+        return False
+    if local_file.is_symlink():
+        try:
+            if local_file.resolve() == drive_file.resolve():
+                return False
+        except OSError:
+            pass
+    try:
+        if (
+            not drive_file.exists()
+            or local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5
+            or local_file.stat().st_size != drive_file.stat().st_size
+        ):
+            _atomic_copy(local_file, drive_file)
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
     """Symlink every file placed inside source_dir directly into target_dir without overwriting local files."""
     source_dir.mkdir(parents=True, exist_ok=True)
@@ -170,6 +248,7 @@ def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
             existing.unlink(missing_ok=True)
 
     linked = 0
+    seen_names: dict[str, Path] = {}
     visited_dirs: set[tuple[int, int]] = set()
     for dirpath, dirnames, filenames in os.walk(source_dir, followlinks=True):
         try:
@@ -189,6 +268,15 @@ def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
             item = base / fname
             if not item.is_file():
                 continue
+            if item.name in seen_names:
+                first_rel = seen_names[item.name].relative_to(source_dir)
+                dup_rel = item.relative_to(source_dir)
+                log_warn(
+                    f"Duplicate filename in Drive '{source_dir.name}': skipping '{dup_rel}' "
+                    f"(already linked from '{first_rel}')"
+                )
+                continue
+            seen_names[item.name] = item
             link_path = target_dir / item.name
             if link_path.is_symlink():
                 try:
@@ -241,27 +329,23 @@ def restore_webui_settings(
     for rel_dir in SETTINGS_DIRS_BY_FAMILY.get(family, ()):
         local_dir = paths.webui / rel_dir
         drive_dir = settings_dir / rel_dir
-        _safe_symlink_dir(local_dir, drive_dir, replace_existing=True)
-        synced += 1
+        # Never symlink user/ or Data/ onto Google Drive FUSE: keep SQLite/LiteDB local
+        if local_dir.is_symlink():
+            local_dir.unlink()
+        local_dir.mkdir(parents=True, exist_ok=True)
+        drive_dir.mkdir(parents=True, exist_ok=True)
+
+        rel_paths = {f.relative_to(drive_dir) for f in _iter_eligible_settings_files(drive_dir)}
+        rel_paths.update(f.relative_to(local_dir) for f in _iter_eligible_settings_files(local_dir))
+        for rel_path in sorted(rel_paths):
+            if _sync_settings_pair(local_dir / rel_path, drive_dir / rel_path, prefer_drive=prefer_drive):
+                synced += 1
 
     for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
         local_file = paths.webui / filename
         drive_file = settings_dir / filename
-        has_drive = _is_valid_settings_file(drive_file)
-        has_local = _is_valid_settings_file(local_file)
-
-        if has_drive and (prefer_drive or not has_local):
-            _atomic_copy(drive_file, local_file)
+        if _sync_settings_pair(local_file, drive_file, prefer_drive=prefer_drive):
             synced += 1
-        elif has_drive and has_local:
-            if local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5:
-                _atomic_copy(local_file, drive_file)
-                synced += 1
-            elif drive_file.stat().st_mtime > local_file.stat().st_mtime + 0.5:
-                _atomic_copy(drive_file, local_file)
-                synced += 1
-        elif has_local:
-            _atomic_copy(local_file, drive_file)
 
     return synced
 
@@ -281,27 +365,21 @@ def backup_webui_settings(
 
     family = WEBUI_REGISTRY[paths.ui]["family"]
     saved = 0
+    for rel_dir in SETTINGS_DIRS_BY_FAMILY.get(family, ()):
+        local_dir = paths.webui / rel_dir
+        if local_dir.is_symlink() or not local_dir.is_dir():
+            continue
+        drive_dir = settings_dir / rel_dir
+        for local_file in _iter_eligible_settings_files(local_dir):
+            rel_path = local_file.relative_to(local_dir)
+            if _backup_single_settings_file(local_file, drive_dir / rel_path):
+                saved += 1
+
     for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
         local_file = paths.webui / filename
         drive_file = settings_dir / filename
-        if not _is_valid_settings_file(local_file):
-            continue
-        if local_file.is_symlink():
-            try:
-                if local_file.resolve() == drive_file.resolve():
-                    continue
-            except OSError:
-                pass
-        try:
-            if (
-                not drive_file.exists()
-                or local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5
-                or local_file.stat().st_size != drive_file.stat().st_size
-            ):
-                _atomic_copy(local_file, drive_file)
-                saved += 1
-        except OSError:
-            pass
+        if _backup_single_settings_file(local_file, drive_file):
+            saved += 1
     return saved
 
 

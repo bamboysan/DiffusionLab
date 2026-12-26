@@ -14,8 +14,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.downloader import clone_repo, download_url, log_error, log_info, log_ok, log_warn
+from core.downloader import clone_repo, download_url
 from core.drive import get_drive_root, mount_drive, refresh_drive_links
+from core.logger import log_error, log_info, log_ok, log_warn
 from core.paths import WorkspacePaths, get_state_dir, load_state, resolve_paths
 
 CATEGORY_KEYS: tuple[str, ...] = (

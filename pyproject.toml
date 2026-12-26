@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diffusionlab"
+version = "1.0.0"
+description = "Cloud Workbench & Resilient Launcher for Generative AI WebUIs"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "DiffusionLab Contributors" },
+]
+dependencies = [
+    "requests>=2.31.0",
+    "numpy>=1.24.0",
+    "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "mypy>=1.11.0",
+    "types-requests>=2.31.0",
+    "packaging>=24.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/bamboysan/DiffusionLab"
+Repository = "https://github.com/bamboysan/DiffusionLab"
+Issues = "https://github.com/bamboysan/DiffusionLab/issues"
+
+[tool.setuptools.packages.find]
+include = ["core*", "scripts*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+filterwarnings = [
+    "error::ResourceWarning",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E402", "E501"]
+
+[tool.mypy]
+python_version = "3.10"
+check_untyped_defs = true
+no_implicit_optional = true
+ignore_missing_imports = true
+warn_unused_ignores = false

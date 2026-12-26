@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, PngImagePlugin
 
-DEFAULT_ENCRYPTION_KEY = "82a973c04367123ae98bd9abdf80d9eda9b910e2"
+from core.registry import DEFAULT_ENCRYPTION_KEY
 
 
 class PreviewEncryptor:

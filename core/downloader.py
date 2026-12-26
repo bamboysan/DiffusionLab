@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -18,35 +21,75 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
+from core import PROJECT_NAME, REPO_URL, __version__
+from core.logger import CLEAR_LINE, DIM, GREEN, RESET, log_error, log_info, log_ok, log_warn
 from core.paths import get_tokens, is_kaggle
 
-RESET = "\033[0m"
-RED = "\033[31m"
-GREEN = "\033[32m"
-YELLOW = "\033[33m"
-CYAN = "\033[36m"
-DIM = "\033[2m"
-
 MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"}
+DEFAULT_USER_AGENT = f"Mozilla/5.0 (compatible; {PROJECT_NAME}/{__version__}; +{REPO_URL})"
+DEFAULT_MAX_ATTEMPTS = 3
+HF_XET_MAX_ATTEMPTS = 15
+RETRY_BASE_DELAY_SECONDS = 1.5
+MIN_FREE_DISK_RESERVE_BYTES = 128 * 1024 * 1024
 
 
-def log_info(msg: str) -> None:
-    print(f"[INFO] {msg}")
+def _parse_content_length(headers: Any) -> int | None:
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("Content-Length") or headers.get("content-length")
+    if not isinstance(raw, (str, int)):
+        return None
+    try:
+        val = int(str(raw).strip())
+        return val if val > 0 else None
+    except ValueError:
+        return None
 
 
-def log_ok(msg: str) -> None:
-    print(f"{GREEN}[OK]{RESET} {msg}")
+def has_sufficient_disk_space(
+    dest_dir: Path,
+    required_bytes: int | None,
+    reserve_bytes: int = MIN_FREE_DISK_RESERVE_BYTES,
+) -> bool:
+    """Verify dest_dir has enough free space for required_bytes plus reserve_bytes."""
+    if required_bytes is None or required_bytes <= 0:
+        return True
+    probe_dir = dest_dir if dest_dir.exists() else dest_dir.parent
+    try:
+        free_bytes = shutil.disk_usage(probe_dir).free
+    except OSError:
+        return True
+    needed = required_bytes + max(0, reserve_bytes)
+    if free_bytes < needed:
+        need_mb = needed / (1024 * 1024)
+        free_mb = free_bytes / (1024 * 1024)
+        log_error(
+            f"Insufficient disk space in {dest_dir}: need {need_mb:.1f} MB "
+            f"(including safety reserve), only {free_mb:.1f} MB free."
+        )
+        return False
+    return True
 
 
-def log_warn(msg: str) -> None:
-    print(f"{YELLOW}[WARN]{RESET} {msg}")
+def compute_file_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """Compute lowercase hexadecimal SHA-256 digest of a local file in streaming chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
 
 
-def log_error(msg: str) -> None:
-    print(f"{RED}[ERROR]{RESET} {msg}")
-
-
-CLEAR_LINE = "\r\033[K"
+def verify_file_sha256(path: Path, expected_sha256: str | None) -> bool:
+    """Return True if expected_sha256 is absent/non-SHA256 or matches path's actual SHA-256."""
+    if not expected_sha256:
+        return True
+    clean_expected = expected_sha256.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", clean_expected):
+        return True
+    if not path.is_file():
+        return False
+    return compute_file_sha256(path) == clean_expected
 
 
 class CivitaiClient:
@@ -84,7 +127,7 @@ class CivitaiClient:
 
     @staticmethod
     def headers(include_auth: bool = True) -> dict[str, str]:
-        hdrs = {"User-Agent": "CivitaiLink:Automatic1111"}
+        hdrs = {"User-Agent": DEFAULT_USER_AGENT}
         if include_auth:
             civitai_key, _ = get_tokens()
             if civitai_key:
@@ -241,6 +284,15 @@ class CivitaiClient:
         return self._file.get("hashes", {}).get("SHA256") if self._file else None
 
     @property
+    def size_bytes(self) -> int | None:
+        if not self._file:
+            return None
+        size_kb = self._file.get("sizeKB")
+        if isinstance(size_kb, (int, float)) and size_kb > 0:
+            return int(float(size_kb) * 1024)
+        return None
+
+    @property
     def download_url(self) -> str | None:
         raw = self._file.get("downloadUrl") if self._file else None
         if not raw:
@@ -376,14 +428,16 @@ def parse_download_spec(line: str, cwd: Path | None = None) -> tuple[str, Path, 
     base_cwd = (cwd or Path.cwd()).resolve()
     url = parts[0].replace("\\", "")
     kind = classify_url(url)
-    is_dir_hint = lambda s: "/" in s or "\\" in s or s.startswith(("~", "."))
+
+    def _is_dir_hint(token: str) -> bool:
+        return "/" in token or "\\" in token or token.startswith(("~", "."))
 
     dest_dir = base_cwd
     filename: str | None = None
 
     if len(parts) >= 3:
         a, b = parts[1], parts[2]
-        a_is_dir, b_is_dir = is_dir_hint(a), is_dir_hint(b)
+        a_is_dir, b_is_dir = _is_dir_hint(a), _is_dir_hint(b)
         if b_is_dir and not a_is_dir:
             dest_dir, filename = Path(b).expanduser(), a
         elif a_is_dir and not b_is_dir:
@@ -394,7 +448,7 @@ def parse_download_spec(line: str, cwd: Path | None = None) -> tuple[str, Path, 
             dest_dir, filename = Path(a).expanduser(), b
     elif len(parts) == 2:
         arg = parts[1]
-        if is_dir_hint(arg):
+        if _is_dir_hint(arg):
             dest_dir = Path(arg).expanduser()
             if not (kind["civitai"] or kind["gdrive"]):
                 filename = unquote(Path(urlparse(url).path).name) or None
@@ -410,30 +464,45 @@ def parse_download_spec(line: str, cwd: Path | None = None) -> tuple[str, Path, 
     return url, dest_dir, filename
 
 
+def _fetch_hf_civitai_extras_async(clean_hf_url: str, dest_dir: Path, filename: str | None) -> None:
+    """Asynchronously look up HuggingFace LFS SHA-256 on Civitai to write preview/metadata post-download."""
+    if not filename or Path(filename).suffix.lower() not in MODEL_EXTENSIONS:
+        return
+    resolved_dir = Path(dest_dir).resolve()
+    stem = Path(filename).stem
+    if (resolved_dir / f"{stem}.json").exists() and (resolved_dir / f"{stem}.preview.png").exists():
+        return
+
+    def _worker() -> None:
+        try:
+            _, hf_token = get_tokens()
+            raw_url = re.sub(r"/(resolve|blob)/", "/raw/", clean_hf_url)
+            headers = {"User-Agent": DEFAULT_USER_AGENT, "Range": "bytes=0-2047"}
+            if hf_token:
+                headers["Authorization"] = f"Bearer {hf_token}"
+            resp = requests.get(raw_url, headers=headers, timeout=15)
+            if resp.status_code in (200, 206):
+                match = re.search(r"oid sha256:([a-fA-F0-9]{64})", resp.text)
+                if match:
+                    client = CivitaiClient.from_sha256(match.group(1).lower())
+                    if client:
+                        client.write_metadata(resolved_dir, filename)
+                        client.write_preview(resolved_dir, filename)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def _resolve_source(url: str, filename: str | None) -> tuple[str | None, CivitaiClient | None, str | None]:
     kind = classify_url(url)
-    _, hf_token = get_tokens()
 
     if kind["github"]:
         return url.replace("/blob/", "/raw/"), None, filename
 
     if kind["huggingface"]:
         clean_url = url.split("?")[0]
-        client: CivitaiClient | None = None
-        if filename and Path(filename).suffix.lower() in MODEL_EXTENSIONS:
-            try:
-                raw_url = re.sub(r"/(resolve|blob)/", "/raw/", clean_url)
-                headers = {"User-Agent": "Mozilla/5.0"}
-                if hf_token:
-                    headers["Authorization"] = f"Bearer {hf_token}"
-                resp = requests.get(raw_url, headers=headers, timeout=15)
-                if resp.status_code == 200:
-                    match = re.search(r"oid sha256:([a-fA-F0-9]{64})", resp.text)
-                    if match:
-                        client = CivitaiClient.from_sha256(match.group(1).lower())
-            except Exception:
-                pass
-        return clean_url.replace("/blob/", "/resolve/"), client, filename
+        return clean_url.replace("/blob/", "/resolve/"), None, filename
 
     if kind["civitai"]:
         client = CivitaiClient.from_url(url)
@@ -483,20 +552,28 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
         return False
 
     dest_dir.mkdir(parents=True, exist_ok=True)
+    expected_sha = (client.sha256.strip().lower() if client and client.sha256 else None)
+    if expected_sha and not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        expected_sha = None
+    expected_bytes: int | None = client.size_bytes if client else None
+
     if final_name:
         existing_file = dest_dir / final_name
         partial_marker = dest_dir / f"{final_name}.aria2"
         min_bytes = 1 if Path(final_name).suffix.lower() in {".yaml", ".yml", ".json", ".txt"} else 1024
         if existing_file.is_file() and existing_file.stat().st_size >= min_bytes and not partial_marker.exists():
-            if client:
-                client.fetch_extras_async(dest_dir, final_name)
-            print(f"[SKIP] Already exists: {existing_file}")
-            return True
+            if verify_file_sha256(existing_file, expected_sha):
+                if client:
+                    client.fetch_extras_async(dest_dir, final_name)
+                print(f"[SKIP] Already exists: {existing_file}")
+                return True
+            log_warn(f"SHA-256 mismatch on existing file {existing_file.name}; re-downloading.")
+            existing_file.unlink(missing_ok=True)
 
     kind = classify_url(resolved_url)
     civitai_key, hf_token = get_tokens()
 
-    user_agent = CivitaiClient.headers(False)["User-Agent"] if kind["civitai"] else "Mozilla/5.0"
+    user_agent = DEFAULT_USER_AGENT
     extra_headers: list[str] = [f"--header=User-Agent: {user_agent}"]
     original_hf_url = resolved_url if kind["huggingface"] else None
 
@@ -529,6 +606,9 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                         if existing_cd.is_file() and existing_cd.stat().st_size >= 1024 and not (dest_dir / f"{final_name}.aria2").exists():
                             print(f"[SKIP] Already exists: {existing_cd}")
                             return True
+                cl_bytes = _parse_content_length(resp.headers)
+                if cl_bytes:
+                    expected_bytes = cl_bytes
                 if resp.url and resp.url != resolved_url:
                     resolved_url = resp.url
                 elif civitai_key:
@@ -561,6 +641,10 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                     log_error(f"HuggingFace file not found (HTTP 404): {source_url}")
                     return None, False
                 target_url = resp.url or source_url
+                cl_bytes = _parse_content_length(resp.headers)
+                if cl_bytes:
+                    nonlocal expected_bytes
+                    expected_bytes = cl_bytes
                 still_hf = "huggingface.co" in urlparse(target_url).netloc.lower()
                 return target_url, still_hf
         except Exception as exc:
@@ -575,12 +659,32 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
         if keep_hf_auth and hf_token:
             extra_headers.append(f"--header=Authorization: Bearer {hf_token}")
 
+    if expected_bytes is not None:
+        already_on_disk = 0
+        if final_name and (dest_dir / final_name).is_file():
+            try:
+                already_on_disk = (dest_dir / final_name).stat().st_size
+            except OSError:
+                already_on_disk = 0
+        remaining_bytes = max(0, expected_bytes - already_on_disk)
+        if not has_sufficient_disk_space(dest_dir, remaining_bytes):
+            return False
+
     if client:
         client.fetch_extras_async(dest_dir, final_name)
 
     if shutil.which("aria2c") is None:
         log_warn("aria2c not found; falling back to curl.")
-        return _download_curl(resolved_url, dest_dir, final_name, headers=extra_headers)
+        ok = _download_curl(
+            resolved_url,
+            dest_dir,
+            final_name,
+            headers=extra_headers,
+            expected_sha256=expected_sha,
+        )
+        if ok and original_hf_url and final_name and (dest_dir / final_name).is_file():
+            _fetch_hf_civitai_extras_async(original_hf_url, dest_dir, final_name)
+        return ok
 
     def _build_aria2_cmd(target_url: str, hdrs: list[str]) -> list[str]:
         return [
@@ -596,6 +700,7 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
             "-k1M",
             "-d",
             str(dest_dir),
+            *(["--checksum=sha-256=" + expected_sha] if expected_sha else []),
             *(["-o", final_name] if final_name else ["--content-disposition=true"]),
             target_url,
         ]
@@ -603,7 +708,7 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
     cmd = _build_aria2_cmd(resolved_url, extra_headers)
 
     display_name = final_name or Path(urlparse(resolved_url).path).name or "file"
-    max_attempts = 15 if kind["huggingface"] else 1
+    max_attempts = HF_XET_MAX_ATTEMPTS if kind["huggingface"] else DEFAULT_MAX_ATTEMPTS
     progress_re = re.compile(
         r"\[#\w+\s+(?:(\d+(?:\.\d+)?\w+/\d+(?:\.\d+)?\w+))?\((\d+%)\).*?DL:(\d+(?:\.\d+)?\w+)(?:.*?ETA:(\d+\w+))?"
     )
@@ -650,18 +755,35 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                     pass
             full_err = "".join(captured)
 
-            if (
-                kind["huggingface"]
-                and proc.returncode != 0
-                and "xet-bridge" in full_err
-                and "status=403" in full_err
-                and attempt < max_attempts
-            ):
+            if proc.returncode == 0:
+                saved_path = str(dest_dir / display_name)
+                for line in full_err.splitlines():
+                    if "|" in line and "OK" in line:
+                        cols = [c.strip() for c in line.split("|")]
+                        if len(cols) >= 4 and cols[3]:
+                            saved_path = cols[3]
+                saved_file = Path(saved_path)
+                if expected_sha and saved_file.is_file() and not verify_file_sha256(saved_file, expected_sha):
+                    saved_file.unlink(missing_ok=True)
+                    log_error(f"SHA-256 verification failed for {display_name}")
+                    return False
+                if original_hf_url and final_name and (dest_dir / final_name).is_file():
+                    _fetch_hf_civitai_extras_async(original_hf_url, dest_dir, final_name)
+                sys.stdout.write(f"{CLEAR_LINE}{GREEN}[OK]{RESET} {saved_path}\n")
+                sys.stdout.flush()
+                return True
+
+            is_hf_xet_403 = kind["huggingface"] and "xet-bridge" in full_err and "status=403" in full_err
+            is_permanent_http = any(code in full_err for code in ("status=401", "status=403", "status=404")) and not is_hf_xet_403
+            transient_limit = HF_XET_MAX_ATTEMPTS if is_hf_xet_403 else DEFAULT_MAX_ATTEMPTS
+
+            if not is_permanent_http and attempt < transient_limit:
+                delay = 1.5 if is_hf_xet_403 else min(8.0, RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)))
                 sys.stdout.write(
-                    f"{CLEAR_LINE}[WAIT] Retrying {display_name} ({attempt}/{max_attempts})..."
+                    f"{CLEAR_LINE}[WAIT] Retrying {display_name} ({attempt}/{transient_limit}) in {delay:.1f}s..."
                 )
                 sys.stdout.flush()
-                time.sleep(1.5)
+                time.sleep(delay)
                 if original_hf_url:
                     refreshed, keep_auth = _preflight_hf(original_hf_url)
                     if refreshed:
@@ -670,17 +792,6 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
                             retry_headers.append(f"--header=Authorization: Bearer {hf_token}")
                         cmd = _build_aria2_cmd(refreshed, retry_headers)
                 continue
-
-            if proc.returncode == 0:
-                saved_path = str(dest_dir / display_name)
-                for line in full_err.splitlines():
-                    if "|" in line and "OK" in line:
-                        cols = [c.strip() for c in line.split("|")]
-                        if len(cols) >= 4 and cols[3]:
-                            saved_path = cols[3]
-                sys.stdout.write(f"{CLEAR_LINE}{GREEN}[OK]{RESET} {saved_path}\n")
-                sys.stdout.flush()
-                return True
 
             if printed_progress:
                 sys.stdout.write("\n")
@@ -790,48 +901,77 @@ def _download_curl(
     dest_dir: Path,
     filename: str | None,
     headers: list[str] | None = None,
+    expected_sha256: str | None = None,
 ) -> bool:
     dest_dir.mkdir(parents=True, exist_ok=True)
     if filename:
         existing_file = dest_dir / filename
         min_bytes = 1 if Path(filename).suffix.lower() in {".yaml", ".yml", ".json", ".txt"} else 1024
         if existing_file.is_file() and existing_file.stat().st_size >= min_bytes:
-            print(f"[SKIP] Already exists: {existing_file}")
-            return True
+            if verify_file_sha256(existing_file, expected_sha256):
+                print(f"[SKIP] Already exists: {existing_file}")
+                return True
+            log_warn(f"SHA-256 mismatch on existing file {existing_file.name}; re-downloading.")
+            existing_file.unlink(missing_ok=True)
 
     label = filename or Path(urlparse(url).path).name or "download"
-    cmd = ["curl", "-fSL", "--progress-bar"]
-    for h in headers or ():
-        if h.startswith("--header="):
-            cmd.extend(["-H", h[len("--header="):]])
-    cmd.append(url)
     target_path = (dest_dir / filename) if filename else None
-    if target_path is not None:
-        cmd.extend(["-o", str(target_path)])
-    else:
-        cmd.extend(["-O", "-J"])
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(dest_dir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        _, stderr = proc.communicate()
-        if proc.returncode == 0:
-            log_ok(f"{dest_dir / label}")
-            return True
-        if target_path is not None and target_path.exists() and target_path.stat().st_size == 0:
-            target_path.unlink(missing_ok=True)
-        log_error(f"curl failed for {url}: {stderr.strip()}")
-        return False
+        for attempt in range(1, DEFAULT_MAX_ATTEMPTS + 1):
+            cmd = ["curl", "-fSL", "--progress-bar"]
+            if target_path is not None and target_path.is_file() and target_path.stat().st_size > 0:
+                cmd.extend(["-C", "-"])
+            has_ua = False
+            for h in headers or ():
+                if h.startswith("--header="):
+                    hdr_val = h[len("--header="):]
+                    if hdr_val.lower().startswith("user-agent:"):
+                        has_ua = True
+                    cmd.extend(["-H", hdr_val])
+            if not has_ua:
+                cmd.extend(["-H", f"User-Agent: {DEFAULT_USER_AGENT}"])
+            cmd.append(url)
+            if target_path is not None:
+                cmd.extend(["-o", str(target_path)])
+            else:
+                cmd.extend(["-O", "-J"])
+
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(dest_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            _, stderr = proc.communicate()
+            if proc.returncode == 0:
+                if target_path is not None and target_path.is_file() and not verify_file_sha256(target_path, expected_sha256):
+                    target_path.unlink(missing_ok=True)
+                    log_error(f"SHA-256 verification failed for {label}")
+                    return False
+                log_ok(f"{dest_dir / label}")
+                return True
+
+            err_text = stderr.strip()
+            is_permanent = any(tok in err_text for tok in (" 401", " 403", " 404"))
+            if not is_permanent and attempt < DEFAULT_MAX_ATTEMPTS:
+                delay = min(8.0, RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)))
+                log_warn(f"curl attempt {attempt}/{DEFAULT_MAX_ATTEMPTS} failed for {label}; retrying in {delay:.1f}s...")
+                time.sleep(delay)
+                continue
+
+            if target_path is not None and target_path.exists() and target_path.stat().st_size == 0:
+                target_path.unlink(missing_ok=True)
+            log_error(f"curl failed for {url}: {err_text}")
+            return False
     except KeyboardInterrupt:
         log_warn("Download canceled.")
         return False
+
+    return False
 
 
 def download_url(url: str, dest_dir: Path, filename: str | None = None) -> bool:
@@ -875,8 +1015,13 @@ def download_file(spec: str, cwd: Path | None = None) -> bool:
     return download_url(url, dest_dir=dest_dir, filename=filename)
 
 
-def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) -> bool:
-    """Clone one git repository or all repositories listed in a .txt file."""
+def clone_repo(
+    spec: str | Path,
+    cwd: Path | None = None,
+    shallow: bool = True,
+    max_workers: int = 6,
+) -> bool:
+    """Clone one git repository or concurrently clone all repositories listed in a .txt manifest."""
     target = Path(str(spec)).expanduser()
     if target.suffix == ".txt" and target.is_file():
         lines = [
@@ -890,8 +1035,11 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
 
     work_dir = (cwd or Path.cwd()).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
-    all_ok = True
+    print_lock = threading.Lock()
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
+    jobs: list[tuple[str, str, Path, list[str]]] = []
+    seen_folders: set[str] = set()
     for entry in entries:
         if entry.startswith("git clone "):
             entry = entry[len("git clone "):].strip()
@@ -909,6 +1057,10 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
         else:
             folder_name = Path(urlparse(repo_url).path).name.removesuffix(".git")
 
+        if folder_name.lower() in seen_folders:
+            continue
+        seen_folders.add(folder_name.lower())
+
         dest_path = work_dir / folder_name
         if dest_path.exists():
             if (dest_path / ".git").exists():
@@ -920,11 +1072,16 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
         if shallow and "--depth" not in tokens:
             cmd.extend(["--depth", "1"])
         cmd.extend(tokens)
+        jobs.append((folder_name, repo_url, dest_path, cmd))
 
-        print(f"[CLONE] {folder_name} <- {repo_url}")
+    def _run_clone(job: tuple[str, str, Path, list[str]]) -> bool:
+        folder_name, repo_url, dest_path, cmd = job
+        with print_lock:
+            print(f"[CLONE] {folder_name} <- {repo_url}")
         proc = subprocess.run(
             cmd,
             cwd=str(work_dir),
+            env=git_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -932,14 +1089,24 @@ def clone_repo(spec: str | Path, cwd: Path | None = None, shallow: bool = True) 
             errors="replace",
         )
         if proc.returncode != 0:
-            log_error(f"Failed to clone {repo_url}")
-            for err_line in proc.stdout.splitlines()[-3:]:
-                print(f"  {DIM}{err_line}{RESET}")
+            with print_lock:
+                log_error(f"Failed to clone {repo_url}")
+                for err_line in proc.stdout.splitlines()[-3:]:
+                    print(f"  {DIM}{err_line}{RESET}")
             if dest_path.exists() and not (dest_path / ".git").exists():
                 shutil.rmtree(dest_path, ignore_errors=True)
-            all_ok = False
+            return False
+        return True
 
-    return all_ok
+    if not jobs:
+        return True
+    if len(jobs) == 1 or max_workers <= 1:
+        return all(_run_clone(job) for job in jobs)
+
+    workers = min(max_workers, len(jobs))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_run_clone, jobs))
+    return all(results)
 
 
 def register_download_magics() -> None:

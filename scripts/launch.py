@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -18,20 +19,67 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.downloader import log_error, log_info, log_warn
 from core.drive import SettingsSyncWatcher, get_drive_root, mount_drive, refresh_drive_links, restore_webui_settings
-from core.encryption import DEFAULT_ENCRYPTION_KEY
 from core.env import (
     activate_python_env,
     build_webui_subprocess_env,
     get_python_executable,
     install_tunnel_binaries,
 )
+from core.logger import log_error, log_info, log_warn
 from core.paths import ensure_tmp_dirs, get_state_dir, is_kaggle, load_state, resolve_paths
-from core.registry import TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY, resolve_webui_name
+from core.registry import DEFAULT_ENCRYPTION_KEY, TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
 
 LEGACY_TORCH_LOAD_UIS = frozenset({"A1111", "Forge", "ReForge-old", "Fooocus"})
+PROGRESS_LINE_RE = re.compile(r"(?:\b\d{1,3}%\|.*\||(?:\d+/\d+)\s*\[.*?(?:it/s|s/it)\])")
+
+
+def should_emit_console_line(
+    line: str,
+    state: dict[str, object],
+    now: float | None = None,
+    progress_interval: float = 1.5,
+    max_duplicate_repeats: int = 3,
+) -> bool:
+    """Throttle high-frequency tqdm frames and consecutive duplicate spam lines on notebook stdout."""
+    stripped = line.strip()
+    if not stripped:
+        return True
+
+    ts = time.monotonic() if now is None else now
+    if PROGRESS_LINE_RE.search(stripped) and "100%" not in stripped:
+        last_prog = float(state.get("last_progress_ts", -999.0))  # type: ignore[arg-type]
+        if (ts - last_prog) < progress_interval:
+            return False
+        state["last_progress_ts"] = ts
+        return True
+
+    if stripped == state.get("last_line"):
+        repeats = int(state.get("repeat_count", 1)) + 1  # type: ignore[arg-type]
+        state["repeat_count"] = repeats
+        return repeats <= max_duplicate_repeats
+
+    state["last_line"] = stripped
+    state["repeat_count"] = 1
+    return True
+
+
+def should_restart_webui(
+    exit_code: int,
+    uptime_seconds: float,
+    crash_count: int,
+    auto_restart: bool = True,
+    max_crashes: int = 3,
+    min_healthy_uptime: float = 90.0,
+) -> tuple[bool, int]:
+    """Decide whether to auto-restart an exited WebUI while preventing rapid startup crash-loops."""
+    if not auto_restart or exit_code == 0:
+        return False, crash_count
+    next_crashes = 1 if uptime_seconds >= min_healthy_uptime else (crash_count + 1)
+    if next_crashes > max(0, max_crashes):
+        return False, next_crashes
+    return True, next_crashes
 
 
 def _clean_checkpoints(webui_dir: Path) -> None:
@@ -234,6 +282,97 @@ def _extract_port_override(extra_args: str) -> int | None:
     return None
 
 
+def _is_port_bindable(port: int) -> bool:
+    """Return True if 127.0.0.1:port has no active listener and can be bound locally."""
+    if TunnelManager.is_port_open(port):
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+            return True
+    except OSError:
+        return False
+
+
+def resolve_launch_port(
+    default_port: int,
+    cli_port: int = 0,
+    extra_args: str = "",
+    max_tries: int = 25,
+) -> int | None:
+    """Resolve local launch port: fail fast on busy explicit port, auto-advance on busy default port."""
+    explicit_port = cli_port or _extract_port_override(extra_args)
+    if explicit_port:
+        if not _is_port_bindable(explicit_port):
+            log_error(
+                f"Requested port {explicit_port} is already in use. "
+                f"Stop the process using port {explicit_port} or choose another --port."
+            )
+            return None
+        return explicit_port
+
+    if _is_port_bindable(default_port):
+        return default_port
+
+    upper = min(65536, default_port + max(1, max_tries) + 1)
+    for candidate in range(default_port + 1, upper):
+        if _is_port_bindable(candidate):
+            log_warn(f"Default port {default_port} is busy; switching automatically to port {candidate}.")
+            return candidate
+
+    log_error(f"No available local port found in range {default_port}..{upper - 1}.")
+    return None
+
+
+def _cleanup_stale_webui_process(pid_file: Path) -> None:
+    """Terminate a leftover DiffusionLab WebUI process group recorded from an interrupted cell run."""
+    if not pid_file.exists():
+        return
+    try:
+        data = json.loads(pid_file.read_text(encoding="utf-8"))
+        old_pid = int(data.get("pid", 0))
+        webui_dir = str(data.get("webui_dir", ""))
+    except Exception:
+        pid_file.unlink(missing_ok=True)
+        return
+
+    try:
+        if old_pid <= 1 or old_pid == os.getpid() or os.name == "nt":
+            return
+        proc_cmdline = Path(f"/proc/{old_pid}/cmdline")
+        if proc_cmdline.exists():
+            raw_cmd = proc_cmdline.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+            proc_cwd = Path(f"/proc/{old_pid}/cwd")
+            same_cwd = False
+            try:
+                same_cwd = bool(webui_dir) and proc_cwd.exists() and str(proc_cwd.resolve()).startswith(webui_dir)
+            except OSError:
+                same_cwd = False
+            expected_tokens = ("launch.py", "main.py", "launch-linux.sh", "dotnet", webui_dir)
+            if not same_cwd and not any(tok and tok in raw_cmd for tok in expected_tokens):
+                return
+
+        pgid = os.getpgid(old_pid)
+        if pgid == os.getpgid(os.getpid()):
+            return
+        log_info(f"Stopping previous WebUI process (PID {old_pid})...")
+        os.killpg(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(old_pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.2)
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    finally:
+        pid_file.unlink(missing_ok=True)
+
+
 def build_launch_command(
     ui: str,
     python_exe: str,
@@ -290,6 +429,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--skip-deps", action="store_true", help="Skip ComfyUI custom-node dependency verification")
     parser.add_argument("--cpu", action="store_true", help="Force CPU execution mode")
     parser.add_argument("--port", type=int, default=0, help="Override default local server port")
+    parser.add_argument("--no-auto-restart", action="store_true", help="Disable automatic WebUI restart after crashes")
+    parser.add_argument("--max-restarts", type=int, default=3, help="Max consecutive startup crashes before aborting")
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         args.args = f"{args.args} {' '.join(unknown)}".strip()
@@ -324,8 +465,10 @@ def run_launch(args: argparse.Namespace) -> int:
             log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
 
     spec = WEBUI_REGISTRY[ui]
-    python_exe = get_python_executable(ui)
-    port = args.port or _extract_port_override(args.args) or spec["port"]
+    python_exe = get_python_executable(ui, warn_on_fallback=True)
+    pid_file = get_state_dir() / "webui_pid.json"
+    _cleanup_stale_webui_process(pid_file)
+
     gpu_info = _detect_gpu_info()
     cpu_mode = args.cpu or (gpu_info is None and ui != "SwarmUI")
 
@@ -360,8 +503,14 @@ def run_launch(args: argparse.Namespace) -> int:
     if ui == "ComfyUI":
         _prepare_comfyui(paths, python_exe, skip_deps=args.skip_deps, env=webui_env)
 
-    if TunnelManager.is_port_open(port):
-        log_warn(f"Port {port} is already in use by another process. Stop any previous WebUI or pass --port.")
+    resolved_port = resolve_launch_port(
+        default_port=spec["port"],
+        cli_port=args.port,
+        extra_args=args.args,
+    )
+    if resolved_port is None:
+        return 1
+    port = resolved_port
 
     cmd = build_launch_command(
         ui=ui,
@@ -403,7 +552,13 @@ def run_launch(args: argparse.Namespace) -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
 
-    def _run_streamed() -> int:
+    webui_log_dir = Path("/tmp/diffusionlab-tunnels") if os.name != "nt" else (get_state_dir() / "logs")
+    webui_log_dir.mkdir(parents=True, exist_ok=True)
+    safe_ui_slug = re.sub(r"[^a-z0-9_-]+", "_", ui.lower())
+    webui_log_file = webui_log_dir / f"webui_{safe_ui_slug}.log"
+    log_info(f"WebUI log file: {webui_log_file}")
+
+    def _run_once(append_log: bool = False) -> tuple[int, bool]:
         popen_kwargs: dict = {
             "shell": True,
             "cwd": str(paths.webui),
@@ -420,17 +575,33 @@ def run_launch(args: argparse.Namespace) -> int:
         else:
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
+        filter_state: dict[str, object] = {}
+        log_mode = "a" if append_log else "w"
         proc = subprocess.Popen(cmd, **popen_kwargs)
         try:
+            pid_file.write_text(
+                json.dumps({"pid": proc.pid, "ui": ui, "port": port, "webui_dir": str(paths.webui)}),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+        try:
             assert proc.stdout is not None
-            for line in proc.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            return proc.wait()
+            with webui_log_file.open(log_mode, encoding="utf-8", errors="replace") as log_fh:
+                if append_log:
+                    log_fh.write("\n--- [DiffusionLab] Restarting WebUI process ---\n")
+                    log_fh.flush()
+                for line in proc.stdout:
+                    log_fh.write(line)
+                    log_fh.flush()
+                    if should_emit_console_line(line, filter_state):
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+            return proc.wait(), False
         except KeyboardInterrupt:
             print("\n[INFO] Stopping WebUI...")
             _terminate_tree(proc)
-            return 0
+            return 0, True
         finally:
             if proc.poll() is None:
                 _terminate_tree(proc)
@@ -439,6 +610,7 @@ def run_launch(args: argparse.Namespace) -> int:
                     proc.stdout.close()
                 except Exception:
                     pass
+            pid_file.unlink(missing_ok=True)
 
     try:
         with ExitStack() as stack:
@@ -446,7 +618,36 @@ def run_launch(args: argparse.Namespace) -> int:
                 stack.enter_context(SettingsSyncWatcher(paths, interval=30))
             if tunnel_mgr is not None:
                 stack.enter_context(tunnel_mgr)
-            return _run_streamed()
+
+            crash_count = 0
+            attempt_num = 0
+            while True:
+                attempt_num += 1
+                started_at = time.monotonic()
+                rc, interrupted = _run_once(append_log=(attempt_num > 1))
+                if interrupted or rc == 0:
+                    return 0
+                uptime = time.monotonic() - started_at
+                restart, crash_count = should_restart_webui(
+                    exit_code=rc,
+                    uptime_seconds=uptime,
+                    crash_count=crash_count,
+                    auto_restart=not args.no_auto_restart,
+                    max_crashes=args.max_restarts,
+                )
+                if not restart:
+                    if not args.no_auto_restart:
+                        log_error(
+                            f"{ui} crashed repeatedly (exit {rc}, {crash_count} consecutive startup failure(s)); "
+                            f"aborting auto-restart. Inspect log: {webui_log_file}"
+                        )
+                    return rc
+                delay = min(10, 2 * crash_count)
+                log_warn(
+                    f"{ui} exited unexpectedly (code {rc} after {uptime:.0f}s); "
+                    f"restarting in {delay}s on port {port} (public tunnel URLs stay online)..."
+                )
+                time.sleep(delay)
     except KeyboardInterrupt:
         print("\n[INFO] WebUI stopped.")
         return 0

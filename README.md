@@ -90,7 +90,7 @@ Tokens are optional and never written into source files. DiffusionLab resolves c
 After **Setup**, these variables and IPython magics are available in any cell:
 
 - **Path Variables:** `$WebUI`, `$Models`, `$CKPT`, `$LORA`, `$VAE`, `$TE`, `$ControlNet`, `$ADetailer`, `$Upscalers`, `$Embeddings`, `$UNET`, `$CLIP`, `$DiffusionModels`, `$Extensions`, `$WebUI_Output`
-- **Magics:** `%download`, `%clone`, `%storage`, `%list_models`, `%tunnels`, `%sync_drive`, `%backup_settings`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
+- **Magics:** `%doctor`, `%download`, `%clone`, `%storage`, `%list_models`, `%tunnels`, `%sync_drive`, `%backup_settings`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
 
 ## Project Structure
 
@@ -98,6 +98,7 @@ After **Setup**, these variables and IPython magics are available in any cell:
 DiffusionLab/
 ├── core/
 │   ├── registry.py        # 10-WebUI registry, Python runtimes, default assets
+│   ├── logger.py          # Centralized ANSI and structured logging helpers
 │   ├── paths.py           # Environment detection, Colab Secrets, state & paths
 │   ├── env.py             # System tools, isolated Python runtimes, .NET, tunnels
 │   ├── downloader.py      # Civitai (.com/.red), HF, GDrive, GitHub, aria2c/curl
@@ -115,16 +116,16 @@ DiffusionLab/
 ├── config/                # Minimal dark theme, CSS, and curated extension lists
 ├── notebook/
 │   └── DiffusionLab_Colab.ipynb
-└── tests/
-    └── test_suite.py
+├── tests/                 # Modular verification suites (integrity, downloader, drive, env, tunnel)
+└── pyproject.toml         # Package metadata, pytest, ruff, and mypy configuration
 ```
 
 ## Verification
 
-Run the automated test suite locally:
+Run the automated test suite locally (via standalone runner or `pytest`):
 
 ```bash
-python tests/test_suite.py
+python -W error::ResourceWarning tests/test_suite.py
 ```
 
 ## License

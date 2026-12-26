@@ -1,0 +1,291 @@
+"""Python runtime isolation, ready-marker verification, ComfyUI deps, and encryption tests."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from PIL import Image, PngImagePlugin
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from core.encryption import PreviewEncryptor
+from core.env import (
+    ENV_READY_MARKER,
+    _install_native_venv,
+    _stream_extract_lz4_tar,
+    _verify_python_env,
+    build_webui_subprocess_env,
+    install_python_env,
+    install_tunnel_binaries,
+)
+from core.paths import save_state
+from core.registry import PYTHON_ENVS, WEBUI_REGISTRY
+from core.utils import run_doctor
+from scripts.comfy_deps import check_comfyui_dependencies, compute_deps_fingerprint, parse_requirement_line
+from scripts.launch import LEGACY_TORCH_LOAD_UIS, build_launch_command
+from scripts.setup import _is_complete_file
+
+
+class EnvDepsAndEncryptionTests(unittest.TestCase):
+    def test_env_isolation_and_legacy_torch_flags(self) -> None:
+        sep = os.pathsep
+        polluted_root = str(PYTHON_ENVS["py313_fn"]["path"])
+        fake_env = {
+            "PATH": f"{polluted_root}/bin{sep}/usr/bin",
+            "PYTHONPATH": f"{polluted_root}/lib/python3.13/site-packages{sep}/custom/lib",
+        }
+        cleaned = build_webui_subprocess_env("ComfyUI", base_env=fake_env)
+        self.assertNotIn("python3.13", cleaned.get("PYTHONPATH", ""))
+        self.assertIn("/custom/lib", cleaned.get("PYTHONPATH", ""))
+
+        for ui in ("A1111", "Forge", "ReForge-old", "Fooocus"):
+            self.assertIn(ui, LEGACY_TORCH_LOAD_UIS)
+        swarm_cmd = build_launch_command(
+            ui="SwarmUI",
+            python_exe="/tmp/Comfy-Swarm/bin/python3",
+            extra_args="",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7801,
+        )
+        self.assertIn("--host 127.0.0.1", swarm_cmd)
+
+    def test_python_env_ready_marker_recovery_and_cuda_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_dir = Path(tmp) / "FAKE_ENV"
+            bin_sub = "Scripts" if os.name == "nt" else "bin"
+            py_name = "python.exe" if os.name == "nt" else "python3"
+            (env_dir / bin_sub).mkdir(parents=True, exist_ok=True)
+            stale_marker = env_dir / "partial_leftover.txt"
+            stale_marker.write_text("interrupted", encoding="utf-8")
+            (env_dir / bin_sub / py_name).write_bytes(b"broken")
+
+            fake_spec = {
+                "version": "3.10.20",
+                "path": env_dir,
+                "archives": ["https://example.com/env-1.tar.lz4"],
+            }
+
+            def _fake_native_install(target_dir: Path, target_version: str | None = None) -> bool:
+                self.assertEqual(target_version, "3.10.20")
+                self.assertFalse((target_dir / "partial_leftover.txt").exists(), "Incomplete runtime was not cleaned")
+                target_dir.mkdir(parents=True, exist_ok=True)
+                (target_dir / ENV_READY_MARKER).write_text('{"mode": "native"}', encoding="utf-8")
+                return True
+
+            with mock.patch.dict(PYTHON_ENVS, {"py310": fake_spec}), \
+                 mock.patch("core.env.ensure_system_packages"), \
+                 mock.patch("core.env.activate_python_env"), \
+                 mock.patch("core.env._cleanup_unused_python_envs"), \
+                 mock.patch("core.env._stream_extract_lz4_tar", return_value=False), \
+                 mock.patch("core.env.download_url", return_value=True), \
+                 mock.patch("core.env._extract_lz4_tar", return_value=True), \
+                 mock.patch("core.env._verify_python_env", return_value=(False, "CUDA mismatch", {})), \
+                 mock.patch("core.env._install_native_venv", side_effect=_fake_native_install) as m_native:
+                ok = install_python_env("Fooocus", native_fallback=False)
+                self.assertTrue(ok)
+                m_native.assert_called_once_with(env_dir, target_version="3.10.20")
+                self.assertTrue((env_dir / ENV_READY_MARKER).exists())
+
+            # Streaming path skips download_url completely when _stream_extract_lz4_tar succeeds
+            stream_env_dir = Path(tmp) / "STREAM_ENV"
+            stream_spec = {
+                "version": "3.10.20",
+                "path": stream_env_dir,
+                "archives": ["https://example.com/env-1.tar.lz4", "https://example.com/env-2.tar.lz4"],
+            }
+
+            def _fake_stream(_url: str, _dest: Path) -> bool:
+                stream_env_dir.mkdir(parents=True, exist_ok=True)
+                return True
+
+            with mock.patch.dict(PYTHON_ENVS, {"py310": stream_spec}), \
+                 mock.patch("core.env.ensure_system_packages"), \
+                 mock.patch("core.env.activate_python_env"), \
+                 mock.patch("core.env._cleanup_unused_python_envs"), \
+                 mock.patch("core.env._stream_extract_lz4_tar", side_effect=_fake_stream) as m_stream, \
+                 mock.patch("core.env.download_url") as m_dl_unused, \
+                 mock.patch("core.env._verify_python_env", return_value=(True, "ok", {"python": "3.10.20", "torch": "2.12.1", "cuda": True})):
+                self.assertTrue(install_python_env("Fooocus", native_fallback=False))
+                self.assertEqual(m_stream.call_count, 2)
+                m_dl_unused.assert_not_called()
+                self.assertTrue((stream_env_dir / ENV_READY_MARKER).is_file())
+
+            real_dir = Path(tmp) / "REAL_PROBE"
+            (real_dir / bin_sub).mkdir(parents=True, exist_ok=True)
+            with mock.patch("core.env._env_python_bin", return_value=Path(sys.executable)):
+                ok_basic, reason_basic, info_basic = _verify_python_env(
+                    real_dir,
+                    require_torch=False,
+                    require_cuda_if_gpu=False,
+                )
+                self.assertTrue(ok_basic, msg=reason_basic)
+                self.assertTrue(str(info_basic.get("python", "")).startswith("3."))
+
+    def test_native_venv_warns_on_version_mismatch_and_tunnel_binary_rejects_truncated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            venv_dir = base / "native_env"
+
+            def _fake_create_venv(_cmd: str) -> int:
+                venv_dir.mkdir(parents=True, exist_ok=True)
+                return 0
+
+            with mock.patch("core.env._run_quiet", side_effect=_fake_create_venv), \
+                 mock.patch("core.env._verify_python_env", return_value=(True, "ok", {"python": "3.12.7", "torch": None, "cuda": False})), \
+                 mock.patch("core.env.log_warn") as m_warn:
+                ok = _install_native_venv(venv_dir, target_version="3.10.20")
+                self.assertTrue(ok)
+                warned_texts = " ".join(str(c.args[0]) for c in m_warn.call_args_list)
+                self.assertIn("3.12", warned_texts)
+                self.assertIn("3.10", warned_texts)
+
+            # Truncated 10-byte tunnel binary must be rejected and not cached behind a marker
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "cl").write_bytes(b"tiny")
+            (bin_dir / ".cloudflared-latest").touch()
+
+            def _fake_bad_curl(cmd: str) -> int:
+                if "cloudflared" in cmd:
+                    (bin_dir / "cl").write_bytes(b"still-tiny")
+                return 0
+
+            old_path = os.environ.get("PATH", "")
+            try:
+                with mock.patch("core.env._run_quiet", side_effect=_fake_bad_curl):
+                    install_tunnel_binaries(REPO_ROOT, bin_dir=bin_dir)
+                    self.assertFalse((bin_dir / ".cloudflared-latest").exists())
+                    self.assertFalse((bin_dir / "cl").exists())
+            finally:
+                os.environ["PATH"] = old_path
+
+    def test_comfy_dependency_parser_handles_pep508_and_comments(self) -> None:
+        p1 = parse_requirement_line("albumentations[imgaug]>=1.4.0 # inline")
+        self.assertEqual(p1["kind"], "pypi")
+        self.assertEqual(p1["name"], "albumentations")
+
+        p2 = parse_requirement_line("pywin32>=300; sys_platform == 'win32'")
+        if sys.platform != "win32":
+            self.assertEqual(p2["kind"], "skip")
+        else:
+            self.assertEqual(p2["kind"], "pypi")
+
+        p3 = parse_requirement_line("git+https://github.com/org/custom-pkg.git")
+        self.assertEqual(p3["kind"], "git")
+        self.assertEqual(p3["name"], "custom-pkg")
+
+        p4 = parse_requirement_line("--extra-index-url https://download.pytorch.org/whl/cu130")
+        self.assertEqual(p4["kind"], "pip_flag")
+
+    def test_comfy_deps_preserves_git_fragments_pep508_direct_urls_and_wheels(self) -> None:
+        r1 = parse_requirement_line("git+https://github.com/a/repo.git#subdirectory=python&egg=real_pkg")
+        self.assertEqual(r1["kind"], "git")
+        self.assertEqual(r1["raw"], "git+https://github.com/a/repo.git#subdirectory=python&egg=real_pkg")
+        self.assertEqual(r1["name"], "real_pkg")
+
+        r2 = parse_requirement_line("git+https://github.com/a/repo.git#egg=my_pkg  # inline comment")
+        self.assertEqual(r2["kind"], "git")
+        self.assertEqual(r2["raw"], "git+https://github.com/a/repo.git#egg=my_pkg")
+        self.assertEqual(r2["name"], "my_pkg")
+
+        r3 = parse_requirement_line("pep508-pkg @ git+https://github.com/a/other-repo.git@main#egg=ignored")
+        self.assertEqual(r3["kind"], "git")
+        self.assertEqual(r3["name"], "pep508-pkg")
+
+        r4 = parse_requirement_line(
+            "https://github.com/org/repo/releases/download/v1.0/nvdiffrast-0.3.3-cp312-cp312-linux_x86_64.whl"
+        )
+        self.assertEqual(r4["kind"], "git")
+        self.assertEqual(r4["name"], "nvdiffrast")
+
+        r5 = parse_requirement_line(
+            "skip_me @ git+https://github.com/a/skip.git ; sys_platform == 'nonexistent_platform'"
+        )
+        self.assertEqual(r5["kind"], "skip")
+
+    def test_comfy_deps_fingerprint_detects_changes_and_caches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "requirements.txt").write_text("# already satisfied\n", encoding="utf-8")
+            (root / "custom_nodes" / "nodeA").mkdir(parents=True, exist_ok=True)
+            (root / "custom_nodes" / "nodeA" / "requirements.txt").write_text("\n", encoding="utf-8")
+
+            fp1 = compute_deps_fingerprint(root)
+            self.assertEqual(fp1, compute_deps_fingerprint(root))
+
+            check_comfyui_dependencies(root)
+            hash_file = root / ".diffusionlab_deps.hash"
+            self.assertTrue(hash_file.exists())
+            first_hash = hash_file.read_text(encoding="utf-8").strip()
+
+            check_comfyui_dependencies(root)
+            self.assertEqual(hash_file.read_text(encoding="utf-8").strip(), first_hash)
+
+            (root / "custom_nodes" / "nodeB").mkdir(parents=True, exist_ok=True)
+            self.assertNotEqual(fp1, compute_deps_fingerprint(root))
+
+    def test_setup_partial_aria2_file_not_skipped_and_reforge_old_branch(self) -> None:
+        self.assertEqual(WEBUI_REGISTRY["ReForge-old"]["branch"], "main-pre-newbackend")
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "sdxl_vae.safetensors"
+            f.write_bytes(b"x" * 4096)
+            self.assertTrue(_is_complete_file(f))
+            (Path(tmp) / "sdxl_vae.safetensors.aria2").write_bytes(b"partial")
+            self.assertFalse(_is_complete_file(f))
+
+    def test_encryption_preserves_metadata_across_rgb_conversion(self) -> None:
+        buf = io.BytesIO()
+        img = Image.new("RGB", (8, 8), color=(10, 20, 30))
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text("parameters", "masterpiece, best quality")
+        img.save(buf, format="PNG", pnginfo=meta)
+        buf.seek(0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "enc.png"
+            PreviewEncryptor().save(buf, out_path)
+            with Image.open(out_path) as enc:
+                self.assertEqual(enc.info.get("Encrypt"), "pixel_shuffle_3")
+                self.assertTrue(enc.info.get("parameters", "").startswith("ENC:"))
+
+    def test_stream_extract_missing_tool_fallback_and_doctor_masks_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with mock.patch("core.env.shutil.which", return_value=None):
+                self.assertFalse(_stream_extract_lz4_tar("https://example.com/archive.tar.lz4", base))
+
+            civitai_secret = "SECRET_CIVITAI_KEY_VALUE_1234567890"
+            hf_secret = "SECRET_HF_TOKEN_VALUE_1234567890"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "DIFFUSIONLAB_HOME": str(base),
+                    "CIVITAI_API_KEY": civitai_secret,
+                    "HF_TOKEN": hf_secret,
+                },
+                clear=False,
+            ):
+                save_state({"ui": "ComfyUI", "gdrive": False})
+                (base / "ComfyUI").mkdir(parents=True, exist_ok=True)
+                captured = io.StringIO()
+                with contextlib.redirect_stdout(captured):
+                    report = run_doctor()
+                printed = captured.getvalue()
+                self.assertEqual(report["ui"], "ComfyUI")
+                self.assertEqual(report["webui_installed"], True)
+                self.assertEqual(report["has_civitai_key"], True)
+                self.assertEqual(report["has_hf_token"], True)
+                self.assertGreater(int(report["free_disk_bytes"]), 0)  # type: ignore[arg-type]
+                self.assertIn("DiffusionLab Doctor", printed)
+                self.assertNotIn(civitai_secret, printed)
+                self.assertNotIn(hf_secret, printed)

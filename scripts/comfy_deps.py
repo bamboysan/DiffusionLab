@@ -25,12 +25,18 @@ PROTECTED_PACKAGES = {
 
 
 def _strip_comment(line: str) -> str:
-    in_quote = False
+    """Strip pip-style comments (# at start of line or preceded by whitespace outside quotes)
+    without truncating URL fragments such as #egg= or #subdirectory=."""
+    quote: str | None = None
     for idx, ch in enumerate(line):
         if ch in ("'", '"'):
-            in_quote = not in_quote
-        elif ch == "#" and not in_quote:
-            return line[:idx].strip()
+            if quote is None:
+                quote = ch
+            elif quote == ch:
+                quote = None
+        elif ch == "#" and quote is None:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx].strip()
     return line.strip()
 
 
@@ -56,6 +62,23 @@ def _eval_fallback_marker(marker_expr: str) -> bool:
     return (actual == expected) if op == "==" else (actual != expected)
 
 
+def _marker_allows(marker_expr: str) -> bool:
+    expr = marker_expr.strip()
+    if not expr:
+        return True
+    try:
+        from packaging.markers import Marker
+
+        return bool(Marker(expr).evaluate())
+    except Exception:
+        return _eval_fallback_marker(expr)
+
+
+_PEP508_MARKER_SPLIT_RE = re.compile(
+    r"\s*;\s*(?=(?:sys_platform|os_name|platform_\w+|python_\w+|implementation_\w+|extra)\b)"
+)
+
+
 def parse_requirement_line(raw_line: str) -> dict[str, str | bool | None]:
     """Parse a single requirements.txt line safely, handling PEP 508 markers and git URLs."""
     line = _strip_comment(raw_line)
@@ -65,8 +88,12 @@ def parse_requirement_line(raw_line: str) -> dict[str, str | bool | None]:
     if line.startswith(("-r ", "--requirement ", "-c ", "--constraint ", "--extra-index-url", "--find-links", "-f ", "--index-url")):
         return {"kind": "pip_flag", "raw": line}
 
-    if "git+" in line or line.startswith(("http://", "https://")):
-        return {"kind": "git", "raw": line, "name": _extract_git_pkg_name(line)}
+    if "git+" in line or re.search(r"(?:^|[\s@])https?://", line):
+        marker_parts = _PEP508_MARKER_SPLIT_RE.split(line, maxsplit=1)
+        if len(marker_parts) == 2 and not _marker_allows(marker_parts[1]):
+            return {"kind": "skip", "raw": line}
+        clean_req = marker_parts[0].strip()
+        return {"kind": "git", "raw": clean_req, "name": _extract_git_pkg_name(clean_req)}
 
     try:
         from packaging.requirements import Requirement
@@ -82,7 +109,7 @@ def parse_requirement_line(raw_line: str) -> dict[str, str | bool | None]:
         }
     except Exception:
         parts = line.split(";", 1)
-        if len(parts) == 2 and not _eval_fallback_marker(parts[1]):
+        if len(parts) == 2 and not _marker_allows(parts[1]):
             return {"kind": "skip", "raw": line}
         base = parts[0].strip()
         base = re.sub(r"\[[^\]]+\]", "", base)
@@ -97,10 +124,30 @@ def parse_requirement_line(raw_line: str) -> dict[str, str | bool | None]:
         }
 
 
-def _extract_git_pkg_name(url: str) -> str | None:
-    if "#egg=" in url:
-        return url.split("#egg=", 1)[1].split("&", 1)[0].strip()
-    match = re.search(r"/([^/]+?)(?:\.git)?(?:@[^/#]+)?$", url.rstrip("/"))
+def _extract_git_pkg_name(spec: str) -> str | None:
+    direct = re.match(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*@\s*(.+)$", spec)
+    if direct:
+        return direct.group(1).strip()
+
+    egg_match = re.search(r"[#&]egg=([^&\s;]+)", spec)
+    if egg_match:
+        return egg_match.group(1).strip()
+
+    clean_url = spec.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    gh_archive = re.search(r"github\.com/[^/]+/([^/]+?)(?:\.git)?/archive/", clean_url)
+    if gh_archive:
+        return gh_archive.group(1).strip()
+
+    basename = clean_url.rsplit("/", 1)[-1]
+    if basename.lower().endswith(".whl") and "-" in basename:
+        return basename.split("-", 1)[0].strip()
+    for archive_ext in (".tar.gz", ".tgz", ".zip"):
+        if basename.lower().endswith(archive_ext):
+            stem = basename[: -len(archive_ext)]
+            stem = re.sub(r"-v?\d+(?:\.\d+)*[A-Za-z0-9._-]*$", "", stem)
+            return stem.strip() or None
+
+    match = re.search(r"/([^/@]+?)(?:\.git)?(?:@[^/]+)?$", clean_url)
     return match.group(1) if match else None
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,9 +10,12 @@ import stat
 import subprocess
 import sys
 
-from core.downloader import download_url, log_error, log_info, log_ok, log_warn
+from core.downloader import download_url
+from core.logger import log_error, log_info, log_ok, log_warn
 from core.paths import is_kaggle
 from core.registry import PYTHON_ENVS, TMP_DIR, TUNNEL_BINARIES, WEBUI_REGISTRY
+
+ENV_READY_MARKER = ".diffusionlab-env-ready"
 
 
 def _run_quiet(cmd: str) -> int:
@@ -43,6 +47,52 @@ def _extract_lz4_tar(archive_path: Path, dest_dir: Path) -> bool:
     tar_rc = tar_proc.wait()
     lz4_rc = lz4_proc.wait()
     return lz4_rc == 0 and tar_rc == 0
+
+
+def _stream_extract_lz4_tar(archive_url: str, dest_dir: Path) -> bool:
+    """Stream .tar.lz4 directly via curl | lz4 -dc | tar -xf - with zero temporary archive file."""
+    if not all(shutil.which(tool) is not None for tool in ("curl", "lz4", "tar")):
+        return False
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    archive_name = Path(archive_url).name
+    log_info(f"Streaming runtime archive {archive_name}...")
+    curl_proc: subprocess.Popen | None = None
+    lz4_proc: subprocess.Popen | None = None
+    tar_proc: subprocess.Popen | None = None
+    try:
+        curl_proc = subprocess.Popen(
+            ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", archive_url],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        lz4_proc = subprocess.Popen(
+            ["lz4", "-dc"],
+            stdin=curl_proc.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        if curl_proc.stdout is not None:
+            curl_proc.stdout.close()
+        tar_proc = subprocess.Popen(
+            ["tar", "-C", str(dest_dir), "-xf", "-"],
+            stdin=lz4_proc.stdout,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if lz4_proc.stdout is not None:
+            lz4_proc.stdout.close()
+
+        tar_rc = tar_proc.wait()
+        lz4_rc = lz4_proc.wait()
+        curl_rc = curl_proc.wait()
+        return curl_rc == 0 and lz4_rc == 0 and tar_rc == 0
+    except Exception:
+        for proc in (tar_proc, lz4_proc, curl_proc):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        return False
 
 
 def _cleanup_unused_python_envs(active_env_dir: Path) -> None:
@@ -86,15 +136,114 @@ def get_python_env_dir(ui: str) -> Path:
     return Path(PYTHON_ENVS[env_key]["path"])
 
 
-def get_python_executable(ui: str) -> str:
+def _env_python_bin(env_dir: Path) -> Path:
+    posix_py = env_dir / "bin" / "python3"
+    if posix_py.exists():
+        return posix_py
+    win_py = env_dir / "Scripts" / "python.exe"
+    if win_py.exists():
+        return win_py
+    return posix_py
+
+
+def _has_host_nvidia_gpu() -> bool:
+    if Path("/proc/driver/nvidia").exists():
+        return True
+    if shutil.which("nvidia-smi") is not None:
+        proc = subprocess.run(
+            ["nvidia-smi", "-L"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return proc.returncode == 0
+    return False
+
+
+def _verify_python_env(
+    env_dir: Path,
+    require_torch: bool = False,
+    require_cuda_if_gpu: bool = False,
+) -> tuple[bool, str, dict[str, object]]:
+    """Verify interpreter health and optionally PyTorch/CUDA usability inside env_dir."""
+    py_bin = _env_python_bin(env_dir)
+    if not py_bin.exists():
+        return False, "python binary missing", {}
+
+    probe_script = (
+        "import json, sys\n"
+        "info = {'python': sys.version.split()[0], 'torch': None, 'cuda': False}\n"
+        "try:\n"
+        "    import torch\n"
+        "    info['torch'] = getattr(torch, '__version__', 'unknown')\n"
+        "    info['cuda'] = bool(torch.cuda.is_available())\n"
+        "except Exception as exc:\n"
+        "    info['torch_error'] = str(exc)\n"
+        "print(json.dumps(info))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [str(py_bin), "-c", probe_script],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    except Exception as exc:
+        return False, f"interpreter execution failed: {exc}", {}
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        msg = detail[-1] if detail else f"exit code {proc.returncode}"
+        return False, f"interpreter health check failed ({msg})", {}
+
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return False, "empty health check output", {}
+    try:
+        info = json.loads(lines[-1])
+    except Exception:
+        return False, "malformed health check output", {}
+
+    if require_torch and not info.get("torch"):
+        err = info.get("torch_error") or "torch not installed"
+        return False, f"PyTorch unavailable ({err})", info
+
+    if require_cuda_if_gpu and info.get("torch") and not info.get("cuda") and _has_host_nvidia_gpu():
+        return (
+            False,
+            f"PyTorch {info.get('torch')} cannot access host NVIDIA GPU (CUDA/driver mismatch)",
+            info,
+        )
+
+    return True, "ok", info
+
+
+def _write_env_ready_marker(env_dir: Path, mode: str, info: dict[str, object]) -> None:
+    marker = env_dir / ENV_READY_MARKER
+    payload = {
+        "mode": mode,
+        "python": info.get("python"),
+        "torch": info.get("torch"),
+        "cuda": bool(info.get("cuda", False)),
+    }
+    marker.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def get_python_executable(ui: str, warn_on_fallback: bool = False) -> str:
     env_dir = get_python_env_dir(ui)
-    candidate = env_dir / "bin" / "python3"
+    candidate = _env_python_bin(env_dir)
     if candidate.exists():
         return str(candidate)
+    if warn_on_fallback:
+        log_warn(
+            f"Isolated runtime for {ui} not found at {env_dir}; "
+            f"falling back to host Python ({sys.executable})."
+        )
     return sys.executable
 
 
-def _install_native_venv(env_dir: Path) -> bool:
+def _install_native_venv(env_dir: Path, target_version: str | None = None) -> bool:
     """Fallback: create a fast venv inheriting system PyTorch/CUDA packages."""
     log_warn(f"Prebuilt environment unavailable; creating native environment at {env_dir}")
     if env_dir.exists():
@@ -103,7 +252,28 @@ def _install_native_venv(env_dir: Path) -> bool:
         rc = _run_quiet(f'uv venv --system-site-packages "{env_dir}"')
     else:
         rc = _run_quiet(f'"{sys.executable}" -m venv --system-site-packages "{env_dir}"')
-    return rc == 0 and (env_dir / "bin" / "python3").exists()
+    if rc != 0:
+        shutil.rmtree(env_dir, ignore_errors=True)
+        return False
+
+    ok, reason, info = _verify_python_env(env_dir, require_torch=False, require_cuda_if_gpu=False)
+    if not ok:
+        log_error(f"Native environment verification failed: {reason}")
+        shutil.rmtree(env_dir, ignore_errors=True)
+        return False
+    if target_version:
+        target_mm = ".".join(target_version.split(".")[:2])
+        actual_py = str(info.get("python") or f"{sys.version_info.major}.{sys.version_info.minor}")
+        actual_mm = ".".join(actual_py.split(".")[:2])
+        if target_mm and actual_mm and target_mm != actual_mm:
+            log_warn(
+                f"Native fallback uses Python {actual_mm} while WebUI targets Python {target_mm}; "
+                f"some extensions may require Python {target_mm}."
+            )
+    if info.get("torch") and not info.get("cuda") and _has_host_nvidia_gpu():
+        log_warn(f"PyTorch ({info.get('torch')}) loaded in native venv, but CUDA is unavailable.")
+    _write_env_ready_marker(env_dir, mode="native", info=info)
+    return True
 
 
 def install_python_env(ui: str, native_fallback: bool = False) -> bool:
@@ -112,16 +282,24 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
     spec = PYTHON_ENVS[env_key]
     env_dir: Path = Path(spec["path"])
     version: str = spec["version"]
+    marker = env_dir / ENV_READY_MARKER
 
-    if (env_dir / "bin" / "python3").exists():
-        log_ok(f"Python {version} environment ready ({env_dir})")
-        activate_python_env(ui)
-        return True
+    if _env_python_bin(env_dir).exists() and marker.exists():
+        ok, reason, _ = _verify_python_env(env_dir, require_torch=False, require_cuda_if_gpu=False)
+        if ok:
+            log_ok(f"Python {version} environment ready ({env_dir})")
+            activate_python_env(ui)
+            return True
+        log_warn(f"Existing runtime at {env_dir} failed verification ({reason}); reinstalling.")
+        shutil.rmtree(env_dir, ignore_errors=True)
+    elif env_dir.exists():
+        log_warn(f"Removing incomplete runtime at {env_dir} from an interrupted install")
+        shutil.rmtree(env_dir, ignore_errors=True)
 
     ensure_system_packages()
 
     if native_fallback:
-        ok = _install_native_venv(env_dir)
+        ok = _install_native_venv(env_dir, target_version=version)
         if ok:
             activate_python_env(ui)
             log_ok(f"Native Python environment ready ({env_dir})")
@@ -131,10 +309,12 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
     _cleanup_unused_python_envs(env_dir)
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     work_dir = Path("/tmp/.diffusionlab-dl")
-    work_dir.mkdir(parents=True, exist_ok=True)
 
     extracted_ok = True
     for archive_url in spec["archives"]:
+        if _stream_extract_lz4_tar(archive_url, TMP_DIR):
+            continue
+        work_dir.mkdir(parents=True, exist_ok=True)
         archive_name = Path(archive_url).name
         archive_path = work_dir / archive_name
         if not download_url(archive_url, dest_dir=work_dir, filename=archive_name):
@@ -146,10 +326,25 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
             extracted_ok = False
             break
 
-    shutil.rmtree(work_dir, ignore_errors=True)
+    if work_dir.exists():
+        shutil.rmtree(work_dir, ignore_errors=True)
 
-    if not extracted_ok or not (env_dir / "bin" / "python3").exists():
-        if not _install_native_venv(env_dir):
+    prebuilt_ready = False
+    if extracted_ok:
+        ok, reason, info = _verify_python_env(
+            env_dir,
+            require_torch=True,
+            require_cuda_if_gpu=True,
+        )
+        if ok:
+            _write_env_ready_marker(env_dir, mode="prebuilt", info=info)
+            prebuilt_ready = True
+        else:
+            log_warn(f"Prebuilt runtime check failed ({reason}); switching to native fallback.")
+            shutil.rmtree(env_dir, ignore_errors=True)
+
+    if not prebuilt_ready:
+        if not _install_native_venv(env_dir, target_version=version):
             log_error("Failed to provision Python runtime environment.")
             return False
 
@@ -260,28 +455,33 @@ def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin
         bin_dir = Path.home() / ".local" / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
 
+    min_binary_bytes = 65536
     for name, cfg in TUNNEL_BINARIES.items():
         target = bin_dir / cfg["bin"]
         marker = bin_dir / f".{name}-{cfg.get('version', 'latest')}"
-        if target.exists() and marker.exists():
+        if target.exists() and marker.exists() and target.stat().st_size >= min_binary_bytes:
             continue
 
         url = cfg["url"]
         if cfg["type"] == "binary":
             rc = _run_quiet(f'curl -fsSL -o "{target}" "{url}"')
-            if rc == 0 and target.exists():
+            if rc == 0 and target.exists() and target.stat().st_size >= min_binary_bytes:
                 target.chmod(0o755)
                 marker.touch()
             else:
+                target.unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
                 log_warn(f"Could not install tunnel binary '{name}' from {url}")
         elif cfg["type"] == "tar.gz":
             archive = TMP_DIR / Path(url).name
             rc = _run_quiet(f'curl -fsSL -o "{archive}" "{url}" && tar -xzf "{archive}" -C "{bin_dir}"')
             archive.unlink(missing_ok=True)
-            if rc == 0 and target.exists():
+            if rc == 0 and target.exists() and target.stat().st_size >= min_binary_bytes:
                 target.chmod(0o755)
                 marker.touch()
             else:
+                target.unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
                 log_warn(f"Could not install tunnel archive '{name}' from {url}")
 
     gradio_script = repo_dir / "core" / "gradio_tunnel.py"
@@ -291,5 +491,5 @@ def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin
         gradio_wrapper.write_text(wrapper_code, encoding="utf-8")
         gradio_wrapper.chmod(0o755)
 
-    if str(bin_dir) not in os.environ.get("PATH", "").split(":"):
-        os.environ["PATH"] = f"{bin_dir}:{os.environ.get('PATH', '')}"
+    if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"

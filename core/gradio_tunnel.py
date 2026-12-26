@@ -8,13 +8,14 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import queue
 import re
 import secrets
-import select
 import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from typing import Optional
 
@@ -60,8 +61,13 @@ class GradioTunnel:
         self.local_host = local_host
         self.local_port = local_port
         self.share_token = share_token
+        self.timeout = TUNNEL_TIMEOUT_SECONDS
+        self.forward_logs = False
         self.proc: Optional[subprocess.Popen] = None
         self.url: Optional[str] = None
+        self._line_queue: queue.Queue[Optional[str]] = queue.Queue()
+        self._url_ready = threading.Event()
+        self._pump_thread: Optional[threading.Thread] = None
 
     @staticmethod
     def ensure_binary() -> Path:
@@ -88,15 +94,29 @@ class GradioTunnel:
         return BINARY_PATH
 
     def kill(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-            except Exception:
-                pass
+        proc = self.proc
+        if proc is not None:
             self.proc = None
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+            if proc.stdout is not None and self._pump_thread is None:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+        if self._pump_thread is not None:
+            self._pump_thread.join(timeout=2)
+            self._pump_thread = None
 
     def wait(self) -> int:
         if self.proc is None:
@@ -122,32 +142,68 @@ class GradioTunnel:
             f"{self.remote_host}:{self.remote_port}",
             "--disable_log_color",
         ]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self._url_ready.clear()
+        self._line_queue = queue.Queue()
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        self._pump_thread = threading.Thread(
+            target=self._pump_stdout,
+            args=(self.proc,),
+            daemon=True,
+        )
+        self._pump_thread.start()
         atexit.register(self.kill)
         return self._read_url()
 
-    def _read_url(self) -> str:
-        deadline = time.monotonic() + TUNNEL_TIMEOUT_SECONDS
-        logs: list[str] = []
-        assert self.proc is not None and self.proc.stdout is not None
+    def _pump_stdout(self, proc: subprocess.Popen) -> None:
+        """Continuously drain frpc stdout so the OS pipe buffer never fills and blocks frpc."""
+        stream = proc.stdout
+        if stream is None:
+            self._line_queue.put(None)
+            return
+        try:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", errors="ignore")
+                if not self._url_ready.is_set():
+                    self._line_queue.put(line)
+                elif self.forward_logs:
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+            self._line_queue.put(None)
 
-        while time.monotonic() < deadline:
-            if os.name != "nt":
-                remaining = max(0.05, deadline - time.monotonic())
-                ready, _, _ = select.select([self.proc.stdout], [], [], remaining)
-                if not ready:
-                    break
-            raw = self.proc.stdout.readline()
-            if not raw:
-                if self.proc.poll() is not None:
+    def _read_url(self) -> str:
+        deadline = time.monotonic() + self.timeout
+        logs: list[str] = []
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                line = self._line_queue.get(timeout=min(0.5, remaining))
+            except queue.Empty:
+                if self.proc is not None and self.proc.poll() is not None:
                     break
                 continue
-            line = raw.decode("utf-8", errors="ignore")
+            if line is None:
+                break
             logs.append(line.strip())
             if "start proxy success" in line:
                 match = re.search(r"start proxy success:\s*(\S+)", line)
                 if match:
                     self.url = match.group(1)
+                    self._url_ready.set()
                     return self.url
             if "login to server failed" in line:
                 break
@@ -192,6 +248,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_signal)
 
     print(url, flush=True)
+    tunnel.forward_logs = True
     try:
         rc = tunnel.wait()
         sys.exit(rc if rc != 0 else 1)

@@ -1,16 +1,28 @@
-"""Interactive IPython utility magics for storage, models, updates, tokens, and backups."""
+"""Interactive IPython utility magics for storage, models, diagnostics, updates, tokens, and backups."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import zipfile
 
-from core.downloader import log_error, log_info, log_ok, log_warn
-from core.paths import get_home_dir, load_state, resolve_paths, save_state
+from core.logger import log_error, log_info, log_ok, log_warn
+from core.paths import (
+    get_home_dir,
+    get_state_dir,
+    get_tokens,
+    is_colab,
+    is_kaggle,
+    load_state,
+    resolve_paths,
+    save_state,
+)
+from core.registry import WEBUI_REGISTRY
 
 WEIGHT_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"}
 ZIP_SKIP_EXTENSIONS = WEIGHT_EXTENSIONS | {".zip", ".tar", ".gz", ".lz4", ".py"}
@@ -110,24 +122,50 @@ def list_models(_line: str = "") -> None:
             print(f"  - {rel} ({sz})")
 
 
-def clean_cache(_line: str = "") -> None:
-    """Remove temporary download caches and Python bytecode."""
+def _dir_size_bytes(directory: Path) -> int:
+    total = 0
+    if not directory.exists():
+        return 0
+    for f in directory.rglob("*"):
+        if f.is_file() and not f.is_symlink():
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def clean_cache(line: str = "") -> None:
+    """Remove temporary download/pip/uv caches; pass --hf or --all to also purge HuggingFace cache."""
+    try:
+        flags = {tok.strip().lower() for tok in shlex.split(line)}
+    except ValueError:
+        flags = {tok.strip().lower() for tok in line.split()}
+    include_hf = bool(flags & {"--hf", "--huggingface", "--all"})
+
     targets = [
         Path.home() / ".cache" / "pip",
-        Path.home() / ".cache" / "huggingface",
+        Path.home() / ".cache" / "uv",
         Path("/tmp/.diffusionlab-dl"),
     ]
+    hf_cache = Path.home() / ".cache" / "huggingface"
+    if include_hf:
+        targets.append(hf_cache)
+
     freed = 0
     for target in targets:
         if target.exists():
-            for f in target.rglob("*"):
-                if f.is_file():
-                    try:
-                        freed += f.stat().st_size
-                    except OSError:
-                        pass
+            freed += _dir_size_bytes(target)
             shutil.rmtree(target, ignore_errors=True)
     log_ok(f"Cache cleaned ({_format_bytes(freed)} freed)")
+
+    if not include_hf and hf_cache.exists():
+        hf_bytes = _dir_size_bytes(hf_cache)
+        if hf_bytes > 0:
+            log_info(
+                f"Preserved HuggingFace cache ({_format_bytes(hf_bytes)}); "
+                "run '%clean_cache --hf' to purge it as well."
+            )
 
 
 def zip_output(line: str = "") -> None:
@@ -262,10 +300,7 @@ def backup_settings_magic(_line: str = "") -> None:
 
 def show_tunnels(_line: str = "") -> None:
     """Display the latest recorded public tunnel URLs for the active session."""
-    import json
-    from core.paths import get_state_dir
-
-    tunnels_file = get_state_dir() / "tunnels.json"
+    tunnels_file = get_state_dir(create=False) / "tunnels.json"
     if not tunnels_file.exists():
         log_info("No active tunnel URLs recorded yet. Run Launch first.")
         return
@@ -281,6 +316,118 @@ def show_tunnels(_line: str = "") -> None:
     for name, url in data.items():
         print(f"  {name:<11} : {url}")
     print("--------------------------")
+
+
+def run_doctor(_line: str = "") -> dict[str, object]:
+    """Run comprehensive workspace, GPU, runtime, disk, Drive, credential, and tunnel diagnostics."""
+    from core.drive import get_drive_root
+    from core.env import ENV_READY_MARKER, _verify_python_env, get_python_env_dir
+    from core.tunnel import TunnelManager
+
+    platform_name = "Colab" if is_colab() else ("Kaggle" if is_kaggle() else "Local")
+    home_dir = get_home_dir()
+    state = load_state()
+    ui = state.get("ui") if state.get("ui") in WEBUI_REGISTRY else None
+
+    gpu_summary = "None (CPU mode)"
+    if shutil.which("nvidia-smi") is not None:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free,driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            gpu_summary = proc.stdout.strip().splitlines()[0]
+
+    home_free = shutil.disk_usage(home_dir).free if home_dir.exists() else 0
+    drive_root = get_drive_root()
+    civitai_key, hf_token = get_tokens()
+
+    runtime_info: dict[str, object] = {"python": sys.version.split()[0], "ready": False}
+    webui_installed = False
+    port_listening = False
+    default_port = 0
+    if ui:
+        paths = resolve_paths(ui)
+        webui_installed = paths.webui.is_dir()
+        default_port = int(WEBUI_REGISTRY[ui]["port"])
+        port_listening = TunnelManager.is_port_open(default_port)
+        env_dir = get_python_env_dir(ui)
+        marker = env_dir / ENV_READY_MARKER
+        ok, reason, probed = _verify_python_env(env_dir, require_torch=False, require_cuda_if_gpu=False)
+        runtime_info = {
+            "env_dir": str(env_dir),
+            "ready": bool(ok and marker.exists()),
+            "status": reason,
+            **probed,
+        }
+
+    tunnel_bins = {
+        name: shutil.which(binary) is not None
+        for name, binary in (
+            ("cloudflared", "cl"),
+            ("gradio-tun", "gradio-tun"),
+            ("ssh", "ssh"),
+            ("ngrok", "ngrok"),
+            ("zrok2", "zrok2"),
+        )
+    }
+    tunnels_file = get_state_dir(create=False) / "tunnels.json"
+    active_tunnels: dict[str, str] = {}
+    if tunnels_file.exists():
+        try:
+            active_tunnels = json.loads(tunnels_file.read_text(encoding="utf-8")) or {}
+        except Exception:
+            active_tunnels = {}
+
+    report: dict[str, object] = {
+        "platform": platform_name,
+        "home": str(home_dir),
+        "ui": ui,
+        "webui_installed": webui_installed,
+        "gpu": gpu_summary,
+        "runtime": runtime_info,
+        "free_disk_bytes": home_free,
+        "drive_root": str(drive_root) if drive_root is not None else None,
+        "has_civitai_key": bool(civitai_key),
+        "has_hf_token": bool(hf_token),
+        "tunnel_binaries": tunnel_bins,
+        "port_listening": port_listening,
+        "active_tunnels": active_tunnels,
+    }
+
+    print("--- DiffusionLab Doctor ---")
+    print(f"  Platform      : {platform_name} ({home_dir})")
+    print(f"  Active WebUI  : {ui or 'Not configured'} ({'Installed' if webui_installed else 'Not installed'})")
+    print(f"  GPU / Driver  : {gpu_summary}")
+    if ui:
+        rt_status = "Ready" if runtime_info.get("ready") else f"Fallback/Unverified ({runtime_info.get('status')})"
+        print(
+            f"  Python Env    : {rt_status} | Python {runtime_info.get('python', '?')} | "
+            f"Torch {runtime_info.get('torch') or 'N/A'} | CUDA {runtime_info.get('cuda', False)}"
+        )
+    print(f"  Workspace Free: {_format_bytes(home_free)}")
+    if home_free and home_free < 5 * (1024 ** 3):
+        log_warn("Low workspace disk space (< 5 GB free). Run '%clean_cache' or save models to Google Drive.")
+    print(f"  Google Drive  : {drive_root if drive_root is not None else 'Not mounted'}")
+    print(
+        f"  Credentials   : Civitai={'Configured' if civitai_key else 'None'}, "
+        f"HuggingFace={'Configured' if hf_token else 'None'}"
+    )
+    ready_bins = [k for k, present in tunnel_bins.items() if present]
+    print(f"  Tunnel Tools  : {', '.join(ready_bins) if ready_bins else 'None installed'}")
+    if ui:
+        print(f"  WebUI Port    : 127.0.0.1:{default_port} ({'Listening' if port_listening else 'Closed'})")
+    if active_tunnels:
+        print(f"  Public Tunnels: {', '.join(f'{k}={v}' for k, v in active_tunnels.items())}")
+    print("---------------------------")
+    return report
+
+
+def doctor_magic(line: str = "") -> None:
+    """IPython %doctor wrapper that prints diagnostics without echoing a dict return value."""
+    run_doctor(line)
 
 
 def register_utility_magics() -> None:
@@ -300,5 +447,6 @@ def register_utility_magics() -> None:
         ip.register_magic_function(sync_drive_magic, "line", "sync_drive")
         ip.register_magic_function(backup_settings_magic, "line", "backup_settings")
         ip.register_magic_function(show_tunnels, "line", "tunnels")
+        ip.register_magic_function(doctor_magic, "line", "doctor")
     except Exception:
         pass
