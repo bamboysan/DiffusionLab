@@ -222,7 +222,7 @@ def build_launch_command(
     if ui == "SwarmUI" and "--host" not in joined:
         joined = f"{joined} --host 127.0.0.1".strip()
 
-    if port != spec["port"] and "--port" not in joined:
+    if (port != spec["port"] or ui == "Fooocus") and "--port" not in joined:
         joined = f"{joined} --port {port}".strip()
 
     script = spec["launch_script"]

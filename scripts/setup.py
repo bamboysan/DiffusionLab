@@ -21,11 +21,10 @@ from core.downloader import (
     download_url,
     log_error,
     log_info,
-    log_ok,
     log_warn,
     register_download_magics,
 )
-from core.drive import DRIVE_MODEL_FOLDERS, get_drive_root, refresh_drive_links, sync_google_drive
+from core.drive import DRIVE_MODEL_FOLDERS, refresh_drive_links, sync_google_drive
 from core.env import (
     ensure_system_packages,
     install_dotnet_for_swarm,
@@ -37,7 +36,6 @@ from core.paths import (
     ensure_tmp_dirs,
     export_paths_to_ipython,
     get_colab_secret,
-    get_home_dir,
     is_kaggle,
     resolve_paths,
     save_state,
@@ -246,7 +244,8 @@ def run_setup(args: argparse.Namespace) -> int:
     paths = resolve_paths(ui)
     spec = WEBUI_REGISTRY[ui]
 
-    if paths.webui.exists() and (paths.webui / ".git").exists():
+    already_installed = paths.webui.exists() and (paths.webui / ".git").exists()
+    if already_installed:
         log_info(f"Updating existing {ui} repository")
         subprocess.run(
             ["git", "-C", str(paths.webui), "pull", "--ff-only", "origin", spec["branch"]],
@@ -277,7 +276,12 @@ def run_setup(args: argparse.Namespace) -> int:
                 custom_links = json.loads(raw_custom)
             except Exception:
                 log_warn("Could not parse DIFFUSIONLAB_CUSTOM_LINKS JSON; skipping custom links.")
-        drive_root = sync_google_drive(paths, drive_folder=args.drive_folder, custom_links=custom_links)
+        drive_root = sync_google_drive(
+            paths,
+            drive_folder=args.drive_folder,
+            custom_links=custom_links,
+            prefer_drive_settings=not already_installed,
+        )
 
     if not args.no_sdxl_vae:
         _install_default_vae(paths, drive_root=drive_root)

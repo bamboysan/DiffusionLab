@@ -523,6 +523,98 @@ class ProjectIntegrityTests(unittest.TestCase):
         t.proc = fake_proc
         self.assertEqual(t.wait(), 2)
 
+    def test_atomic_settings_backup_skips_corrupted_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_mydrive = base / "MyDrive"
+            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
+            paths.webui.mkdir(parents=True, exist_ok=True)
+            drive_settings = fake_mydrive / "DiffusionLab" / "settings" / "forge-neo"
+            drive_settings.mkdir(parents=True, exist_ok=True)
+
+            drive_cfg = drive_settings / "config.json"
+            local_cfg = paths.webui / "config.json"
+            drive_cfg.write_text('{"good": true}', encoding="utf-8")
+            # Simulate truncated mid-write local JSON
+            local_cfg.write_text('{"good": tr', encoding="utf-8")
+
+            saved = backup_webui_settings(paths, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
+            self.assertEqual(saved, 0)
+            self.assertEqual(json.loads(drive_cfg.read_text(encoding="utf-8"))["good"], True)
+
+    def test_civitai_client_prefers_primary_matches_query_and_preserves_domain(self) -> None:
+        sample = {
+            "id": 100,
+            "modelVersions": [
+                {
+                    "id": 200,
+                    "name": "v1",
+                    "baseModel": "SDXL 1.0",
+                    "files": [
+                        {
+                            "id": 1,
+                            "name": "training.zip",
+                            "primary": False,
+                            "downloadUrl": "https://civitai.com/api/download/models/200?type=Training+Data",
+                            "hashes": {"SHA256": "aaa"},
+                        },
+                        {
+                            "id": 2,
+                            "name": "model_fp16.safetensors",
+                            "primary": True,
+                            "downloadUrl": "https://civitai.com/api/download/models/200?type=Model&fp=fp16",
+                            "hashes": {"SHA256": "bbb"},
+                        },
+                    ],
+                }
+            ],
+        }
+        c1 = CivitaiClient(sample, version_id="200", domain="civitai.red")
+        self.assertEqual(c1.filename, "model_fp16.safetensors")
+        self.assertTrue(c1.download_url.startswith("https://civitai.red/"))
+
+        c2 = CivitaiClient(
+            sample,
+            version_id="200",
+            domain="civitai.com",
+            url="https://civitai.com/api/download/models/200?fp=fp16&type=Model",
+        )
+        self.assertEqual(c2.filename, "model_fp16.safetensors")
+
+    def test_fooocus_custom_port_override(self) -> None:
+        cmd_default = build_launch_command("Fooocus", "/tmp/PY-310/bin/python3", "", True, False, 7865)
+        self.assertEqual(cmd_default.count("--port"), 1)
+        self.assertIn("--port 7865", cmd_default)
+
+        cmd_custom = build_launch_command("Fooocus", "/tmp/PY-310/bin/python3", "", True, False, 7870)
+        self.assertEqual(cmd_custom.count("--port"), 1)
+        self.assertIn("--port 7870", cmd_custom)
+
+    def test_ast_zero_unused_imports_or_bare_excepts(self) -> None:
+        import ast
+
+        for py in sorted(REPO_ROOT.rglob("*.py")):
+            if py.parent.name == "tests":
+                continue
+            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            for node in ast.walk(tree):
+                self.assertFalse(
+                    isinstance(node, ast.ExceptHandler) and node.type is None,
+                    msg=f"Bare except in {py.relative_to(REPO_ROOT)}:{getattr(node, 'lineno', '?')}",
+                )
+            imported: dict[str, int] = {}
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        imported[alias.asname or alias.name.split(".")[0]] = node.lineno
+                elif isinstance(node, ast.ImportFrom) and node.module != "__future__":
+                    for alias in node.names:
+                        imported[alias.asname or alias.name] = node.lineno
+            used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            for name, lineno in imported.items():
+                if not name.startswith("_"):
+                    self.assertIn(name, used, msg=f"Unused import '{name}' in {py.relative_to(REPO_ROOT)}:{lineno}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

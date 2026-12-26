@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime
 import io
 import json
-import os
 from pathlib import Path
 import re
 import shlex
@@ -185,9 +184,18 @@ class CivitaiClient:
             if match:
                 return match
         if url:
+            target_q = parse_qs(urlparse(url).query)
             match = next((f for f in files if f.get("downloadUrl") == url), None)
             if match:
                 return match
+            if target_q:
+                for f in files:
+                    dl_url = f.get("downloadUrl") or ""
+                    if dl_url and parse_qs(urlparse(dl_url).query) == target_q:
+                        return f
+        primary = next((f for f in files if f.get("primary") and f.get("downloadUrl")), None)
+        if primary:
+            return primary
         return next((f for f in files if f.get("downloadUrl")), None)
 
     def _resolve_file(
@@ -235,7 +243,13 @@ class CivitaiClient:
 
     @property
     def download_url(self) -> str | None:
-        return self._file.get("downloadUrl") if self._file else None
+        raw = self._file.get("downloadUrl") if self._file else None
+        if not raw:
+            return None
+        # Preserve civitai.red when user explicitly requested it
+        if self.domain_name and self.domain_name != "civitai.com":
+            raw = raw.replace("://civitai.com/", f"://{self.domain_name}/")
+        return raw
 
     @property
     def preview_url(self) -> str | None:
@@ -441,7 +455,8 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
     if final_name:
         existing_file = dest_dir / final_name
         partial_marker = dest_dir / f"{final_name}.aria2"
-        if existing_file.is_file() and existing_file.stat().st_size >= 10240 and not partial_marker.exists():
+        min_bytes = 1 if Path(final_name).suffix.lower() in {".yaml", ".yml", ".json", ".txt"} else 1024
+        if existing_file.is_file() and existing_file.stat().st_size >= min_bytes and not partial_marker.exists():
             if client:
                 client.fetch_extras_async(dest_dir, final_name)
             print(f"[SKIP] Already exists: {existing_file}")
@@ -573,9 +588,15 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
 
             if printed_progress:
                 sys.stdout.write("\n")
-            log_error(f"Download failed for {display_name} (exit {proc.returncode})")
-            for err in errors[:3]:
-                print(f"  {DIM}{err}{RESET}")
+            if kind["huggingface"] and ("status=401" in full_err or "status=403" in full_err):
+                log_error(
+                    f"HuggingFace denied access for {display_name}. "
+                    "Provide HF_TOKEN in Setup or Colab Secrets and accept the repo license on HuggingFace."
+                )
+            else:
+                log_error(f"Download failed for {display_name} (exit {proc.returncode})")
+                for err in errors[:3]:
+                    print(f"  {DIM}{err}{RESET}")
             return False
 
     except KeyboardInterrupt:
@@ -588,6 +609,17 @@ def _download_aria2(url: str, dest_dir: Path, filename: str | None) -> bool:
 
 def _download_gdrive(url: str, dest_dir: Path, filename: str | None) -> bool:
     dest_dir.mkdir(parents=True, exist_ok=True)
+    if shutil.which("gdown") is None:
+        log_info("Installing gdown for Google Drive downloads")
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "gdown"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    if shutil.which("gdown") is None:
+        log_error("gdown is unavailable; cannot download Google Drive link.")
+        return False
     is_folder = "drive.google.com/drive/folders" in url
     cmd = ["gdown", "--fuzzy"]
     if is_folder:

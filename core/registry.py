@@ -347,8 +347,8 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "python_env": "py310",
         "port": 7865,
         "launch_script": "launch.py",
-        "default_args": "--port 7865 --theme dark",
-        "cpu_args": "--port 7865 --always-cpu --theme dark",
+        "default_args": "--theme dark",
+        "cpu_args": "--always-cpu --theme dark",
         "shared_flags": "",
         "env_vars": {
             "MPLBACKEND": "agg",

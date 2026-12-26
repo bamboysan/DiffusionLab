@@ -165,6 +165,12 @@ class TunnelManager:
                 f"\n{GREEN}[RECONNECT]{RESET} {CYAN}{name:<11}{RESET} : {url}\n",
                 flush=True,
             )
+        elif not announce_reconnect and self.printed.is_set() and prev is None:
+            note = f"  ({spec['note']})" if spec.get("note") else ""
+            print(
+                f"{GREEN}[TUNNEL]{RESET} {CYAN}{name:<11}{RESET} : {url}{note}",
+                flush=True,
+            )
 
         cb = spec.get("callback")
         if cb:
@@ -260,12 +266,19 @@ class TunnelManager:
 
         expected = len(self.tunnel_list)
         start = time.monotonic()
+        first_ready_at: float | None = None
+        grace_after_first = 6.0
 
         while (time.monotonic() - start) < self.timeout and not self.stop_event.is_set():
             with self.urls_lock:
-                ready = len(self.active_urls) >= expected
-            if ready:
+                count = len(self.active_urls)
+            if count >= expected:
                 break
+            if count > 0:
+                if first_ready_at is None:
+                    first_ready_at = time.monotonic()
+                elif (time.monotonic() - first_ready_at) >= grace_after_first:
+                    break
             time.sleep(0.5)
 
         with self.urls_lock:

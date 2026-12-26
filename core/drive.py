@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import shutil
 from threading import Event, Thread
@@ -122,6 +124,26 @@ def _safe_symlink_dir(link_path: Path, source_dir: Path, replace_existing: bool 
     link_path.symlink_to(source_dir, target_is_directory=True)
 
 
+def _is_valid_settings_file(path: Path) -> bool:
+    """Ensure a settings file is non-empty and valid JSON when .json (avoids mid-write corruption)."""
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            return False
+        if path.suffix.lower() == ".json":
+            json.loads(path.read_text(encoding="utf-8"))
+        return True
+    except Exception:
+        return False
+
+
+def _atomic_copy(src: Path, dst: Path) -> None:
+    """Copy src to dst atomically via a temporary sibling file."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
 def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
     """Symlink every file placed inside source_dir directly into target_dir without overwriting local files."""
     source_dir.mkdir(parents=True, exist_ok=True)
@@ -132,22 +154,28 @@ def _sync_flat_file_symlinks(target_dir: Path, source_dir: Path) -> int:
             existing.unlink(missing_ok=True)
 
     linked = 0
-    for item in sorted(source_dir.rglob("*")):
-        if not item.is_file() or item.name.startswith("."):
-            continue
-        link_path = target_dir / item.name
-        if link_path.is_symlink():
-            try:
-                if link_path.resolve() == item.resolve():
-                    linked += 1
-                    continue
-            except OSError:
-                pass
-            link_path.unlink()
-        elif link_path.exists():
-            continue
-        link_path.symlink_to(item)
-        linked += 1
+    for dirpath, dirnames, filenames in os.walk(source_dir, followlinks=True):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        base = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname.startswith("."):
+                continue
+            item = base / fname
+            if not item.is_file():
+                continue
+            link_path = target_dir / item.name
+            if link_path.is_symlink():
+                try:
+                    if link_path.resolve() == item.resolve():
+                        linked += 1
+                        continue
+                except OSError:
+                    pass
+                link_path.unlink()
+            elif link_path.exists():
+                continue
+            link_path.symlink_to(item)
+            linked += 1
     return linked
 
 
@@ -193,21 +221,21 @@ def restore_webui_settings(
     for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
         local_file = paths.webui / filename
         drive_file = settings_dir / filename
-        has_drive = drive_file.exists() and drive_file.stat().st_size > 0
-        has_local = local_file.exists() and local_file.stat().st_size > 0
+        has_drive = _is_valid_settings_file(drive_file)
+        has_local = _is_valid_settings_file(local_file)
 
         if has_drive and (prefer_drive or not has_local):
-            shutil.copy2(drive_file, local_file)
+            _atomic_copy(drive_file, local_file)
             synced += 1
         elif has_drive and has_local:
             if local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5:
-                shutil.copy2(local_file, drive_file)
+                _atomic_copy(local_file, drive_file)
                 synced += 1
             elif drive_file.stat().st_mtime > local_file.stat().st_mtime + 0.5:
-                shutil.copy2(drive_file, local_file)
+                _atomic_copy(drive_file, local_file)
                 synced += 1
         elif has_local:
-            shutil.copy2(local_file, drive_file)
+            _atomic_copy(local_file, drive_file)
 
     return synced
 
@@ -217,7 +245,7 @@ def backup_webui_settings(
     drive_folder: str | None = None,
     my_drive_override: Path | None = None,
 ) -> int:
-    """Copy updated local WebUI settings files back to Google Drive safely."""
+    """Copy updated local WebUI settings files back to Google Drive atomically and safely."""
     settings_dir = get_settings_drive_dir(
         paths, drive_folder=drive_folder, my_drive_override=my_drive_override
     )
@@ -230,7 +258,7 @@ def backup_webui_settings(
     for filename in SETTINGS_FILES_BY_FAMILY.get(family, ()):
         local_file = paths.webui / filename
         drive_file = settings_dir / filename
-        if not local_file.exists() or local_file.stat().st_size == 0:
+        if not _is_valid_settings_file(local_file):
             continue
         if local_file.is_symlink():
             try:
@@ -244,7 +272,7 @@ def backup_webui_settings(
                 or local_file.stat().st_mtime > drive_file.stat().st_mtime + 0.5
                 or local_file.stat().st_size != drive_file.stat().st_size
             ):
-                shutil.copy2(local_file, drive_file)
+                _atomic_copy(local_file, drive_file)
                 saved += 1
         except OSError:
             pass
@@ -324,6 +352,7 @@ def sync_google_drive(
     drive_folder: str = "DiffusionLab",
     custom_links: dict[str, tuple[str | Path, str]] | None = None,
     my_drive_override: Path | None = None,
+    prefer_drive_settings: bool = True,
 ) -> Path | None:
     """Create all Drive component folders, link models/outputs/cache, and restore WebUI settings."""
     my_drive = my_drive_override or mount_drive()
@@ -338,7 +367,12 @@ def sync_google_drive(
         (drive_root / folder_name).mkdir(parents=True, exist_ok=True)
 
     linked_files = refresh_drive_links(paths, drive_folder=drive_folder, my_drive_override=my_drive)
-    restored_cfg = restore_webui_settings(paths, drive_folder=drive_folder, my_drive_override=my_drive)
+    restored_cfg = restore_webui_settings(
+        paths,
+        drive_folder=drive_folder,
+        my_drive_override=my_drive,
+        prefer_drive=prefer_drive_settings,
+    )
 
     if custom_links:
         for folder_name, (target_parent, link_name) in custom_links.items():

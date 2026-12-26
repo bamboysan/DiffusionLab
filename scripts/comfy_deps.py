@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import importlib
 from importlib.metadata import PackageNotFoundError, distribution
-import os
 from pathlib import Path
 import re
 import shutil
@@ -131,8 +130,10 @@ def _pip_install(packages: list[str], cwd: Path | None = None) -> bool:
     use_uv = shutil.which("uv") is not None
     if use_uv:
         cmd = ["uv", "pip", "install", "--python", sys.executable, "--quiet", *packages]
-    else:
-        cmd = [sys.executable, "-m", "pip", "install", "-q", *packages]
+        proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if proc.returncode == 0:
+            return True
+    cmd = [sys.executable, "-m", "pip", "install", "-q", *packages]
     proc = subprocess.run(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if proc.returncode != 0:
         print(f"[WARN] Dependency install issue ({' '.join(packages[:2])}):")

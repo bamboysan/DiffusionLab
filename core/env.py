@@ -19,11 +19,45 @@ def _run_quiet(cmd: str) -> int:
     return proc.returncode
 
 
+def _apt_prefix() -> str:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return ""
+    return "sudo " if shutil.which("sudo") else ""
+
+
+def _extract_lz4_tar(archive_path: Path, dest_dir: Path) -> bool:
+    """Decompress .tar.lz4 into dest_dir checking both lz4 and tar exit codes cleanly."""
+    lz4_proc = subprocess.Popen(
+        ["lz4", "-dc", str(archive_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    tar_proc = subprocess.Popen(
+        ["tar", "-C", str(dest_dir), "-xf", "-"],
+        stdin=lz4_proc.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    assert lz4_proc.stdout is not None
+    lz4_proc.stdout.close()
+    tar_rc = tar_proc.wait()
+    lz4_rc = lz4_proc.wait()
+    return lz4_rc == 0 and tar_rc == 0
+
+
+def _cleanup_unused_python_envs(active_env_dir: Path) -> None:
+    """Remove other inactive prebuilt Python envs in /tmp to avoid running out of disk space."""
+    for cfg in PYTHON_ENVS.values():
+        candidate = Path(cfg["path"])
+        if candidate != active_env_dir and candidate.exists():
+            log_info(f"Removing unused runtime {candidate} to free disk space")
+            shutil.rmtree(candidate, ignore_errors=True)
+
+
 def ensure_system_packages() -> None:
     """Install required Linux system utilities if missing."""
     required = {
         "aria2c": "aria2",
-        "pv": "pv",
         "lz4": "lz4",
         "ffmpeg": "ffmpeg",
         "unzip": "unzip",
@@ -31,8 +65,9 @@ def ensure_system_packages() -> None:
     }
     missing = [pkg for binary, pkg in required.items() if shutil.which(binary) is None]
     if missing and shutil.which("apt-get"):
+        prefix = _apt_prefix()
         log_info(f"Installing system tools: {', '.join(missing)}")
-        _run_quiet(f"sudo apt-get -qq update && sudo apt-get -qq -y install {' '.join(missing)}")
+        _run_quiet(f"{prefix}apt-get -qq update && {prefix}apt-get -qq -y install {' '.join(missing)}")
 
     if shutil.which("uv") is None:
         log_info("Installing uv package manager")
@@ -92,6 +127,7 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
         return ok
 
     log_info(f"Installing Python {version} runtime for {ui}")
+    _cleanup_unused_python_envs(env_dir)
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     work_dir = Path("/tmp/.diffusionlab-dl")
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -103,9 +139,9 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
         if not download_url(archive_url, dest_dir=work_dir, filename=archive_name):
             extracted_ok = False
             break
-        rc = _run_quiet(f'pv "{archive_path}" | lz4 -d | tar -C /tmp -xf -')
+        ok = _extract_lz4_tar(archive_path, TMP_DIR)
         archive_path.unlink(missing_ok=True)
-        if rc != 0:
+        if not ok:
             extracted_ok = False
             break
 
