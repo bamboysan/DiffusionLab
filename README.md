@@ -1,8 +1,14 @@
 # Bamboy Generative AI Web UI
 
-Minimalist, modular cloud launcher for 10 Generative AI WebUIs on Google Colab and Kaggle.
+[![Open in Colab](https://img.shields.io/badge/Colab-Open_Notebook-2563eb?style=flat-square&labelColor=111827)](https://colab.research.google.com/github/bamboysan/Bamboy-Generative-AI-WebUI/blob/main/notebook/Bamboy_Generative_AI_Colab.ipynb)
+[![WebUIs](https://img.shields.io/badge/WebUIs-10_Supported-1f2937?style=flat-square&labelColor=111827)](#supported-webuis)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.12.1_%7C_CUDA_13.0-1f2937?style=flat-square&labelColor=111827)](https://github.com/bamboysan/Bamboy-Generative-AI-WebUI)
+[![Python](https://img.shields.io/badge/Python-3.10--3.13-1f2937?style=flat-square&labelColor=111827)](https://github.com/bamboysan/Bamboy-Generative-AI-WebUI)
+[![Last Commit](https://img.shields.io/github/last-commit/bamboysan/Bamboy-Generative-AI-WebUI?style=flat-square&color=1f2937&labelColor=111827)](https://github.com/bamboysan/Bamboy-Generative-AI-WebUI/commits/main)
+[![Stars](https://img.shields.io/github/stars/bamboysan/Bamboy-Generative-AI-WebUI?style=flat-square&color=1f2937&labelColor=111827)](https://github.com/bamboysan/Bamboy-Generative-AI-WebUI/stargazers)
+[![License](https://img.shields.io/github/license/bamboysan/Bamboy-Generative-AI-WebUI?style=flat-square&color=1f2937&labelColor=111827)](LICENSE)
 
-- **Colab Notebook:** [Open in Google Colab](https://colab.research.google.com/github/bamboysan/Bamboy-Generative-AI-WebUI/blob/main/notebook/Bamboy_Generative_AI_Colab.ipynb)
+Minimalist, modular cloud launcher for 10 Generative AI WebUIs on Google Colab and Kaggle.
 
 ## Supported WebUIs
 
