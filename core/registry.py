@@ -551,9 +551,6 @@ FACERESTORE_MODELS: tuple[str, ...] = (
     "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth",
 )
 
-DEFAULT_ENCRYPTION_KEY = "82a973c04367123ae98bd9abdf80d9eda9b910e2"
-
-
 def resolve_webui_name(name: str) -> str | None:
     """Resolve a user-provided WebUI name or alias to its canonical registry key."""
     if not name:

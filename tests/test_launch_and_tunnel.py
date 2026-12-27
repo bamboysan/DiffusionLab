@@ -67,7 +67,7 @@ class LaunchAndTunnelTests(unittest.TestCase):
         self.assertIn("--xformers --cuda-malloc --cuda-stream", cmd)
         self.assertIn("--sage --fast-fp8", cmd)
 
-    def test_launch_does_not_import_encryption_numpy_or_pil(self) -> None:
+    def test_launch_does_not_import_heavy_imaging_libs(self) -> None:
         launch_src = (REPO_ROOT / "scripts" / "launch.py").read_text(encoding="utf-8")
         tree = ast.parse(launch_src)
         imported_modules = {
@@ -75,7 +75,8 @@ class LaunchAndTunnelTests(unittest.TestCase):
             for node in ast.walk(tree)
             if isinstance(node, ast.ImportFrom) and node.module
         }
-        self.assertNotIn("core.encryption", imported_modules)
+        self.assertNotIn("PIL", imported_modules)
+        self.assertNotIn("numpy", imported_modules)
 
     def test_webui_console_log_throttles_progress_and_duplicate_spam(self) -> None:
         state: dict[str, object] = {}

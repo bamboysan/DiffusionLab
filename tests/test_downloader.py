@@ -197,7 +197,8 @@ class DownloaderTests(unittest.TestCase):
                 m_curl.assert_called_once()
 
     def test_civitai_client_prefers_primary_matches_query_and_preserves_domain(self) -> None:
-        self.assertIn("DiffusionLab/", DEFAULT_USER_AGENT)
+        self.assertIn("DiffusionLab;", DEFAULT_USER_AGENT)
+        self.assertIn("https://github.com/bamboysan/DiffusionLab", DEFAULT_USER_AGENT)
         self.assertNotIn("Automatic1111", CivitaiClient.headers(include_auth=False)["User-Agent"])
 
         sample = {

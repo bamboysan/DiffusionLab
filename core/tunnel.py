@@ -23,7 +23,7 @@ if sys.version_info < (3, 10):
 
 import requests
 
-from core.logger import CYAN, GREEN, RESET, YELLOW
+from core.logger import RESET, YELLOW, render_tunnel_card
 
 StrOrPath = Union[str, Path]
 StrOrPattern = Union[str, re.Pattern]
@@ -199,16 +199,19 @@ class TunnelManager:
         self._persist_urls()
 
         if print_kind == "reconnect" or (announce_reconnect and print_kind == "initial" and prev is not None):
-            print(
-                f"\n{GREEN}[RECONNECT]{RESET} {CYAN}{name:<11}{RESET} : {url}\n",
-                flush=True,
-            )
+            if not render_tunnel_card(
+                [(name, url, "Reconnected")],
+                title="Tunnel Reconnected",
+                footer=None,
+            ):
+                pass
         elif print_kind == "initial":
-            note = f"  ({spec['note']})" if spec.get("note") else ""
-            print(
-                f"{GREEN}[TUNNEL]{RESET} {CYAN}{name:<11}{RESET} : {url}{note}",
-                flush=True,
-            )
+            if not render_tunnel_card(
+                [(name, url, spec.get("note"))],
+                title="Tunnel Ready",
+                footer=None,
+            ):
+                pass
 
         cb = spec.get("callback")
         if cb:
@@ -361,11 +364,12 @@ class TunnelManager:
             order = {n.lower(): i for i, n in enumerate(self.DISPLAY_PRIORITY)}
             collected.sort(key=lambda item: order.get(item[0].lower(), len(order)))
             notes = {t["name"]: t.get("note") for t in self.tunnel_list}
-            print("\n--- Public URLs (switch to any backup URL if one drops) ---")
-            for name, url in collected:
-                note = f"  ({notes[name]})" if notes.get(name) else ""
-                print(f"{GREEN}[TUNNEL]{RESET} {CYAN}{name:<11}{RESET} : {url}{note}")
-            print("-----------------------------------------------------------\n", flush=True)
+            entries = [(name, url, notes.get(name)) for name, url in collected]
+            render_tunnel_card(
+                entries,
+                title="Public URLs",
+                footer="Switch to any backup URL if one drops; tunnels auto-reconnect in the background.",
+            )
 
         active_names = {name for name, _ in collected}
         missing = [t["name"] for t in self.tunnel_list if t["name"] not in active_names]

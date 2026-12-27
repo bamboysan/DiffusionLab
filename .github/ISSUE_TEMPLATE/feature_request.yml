@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest a new WebUI, extension update, or notebook improvement for Google Colab.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the feature or improvement you would like to see in DiffusionLab.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case
+      description: Explain how this helps your Google Colab workflow.
+    validations:
+      required: false

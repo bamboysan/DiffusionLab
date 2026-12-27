@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a setup, download, Google Drive, or WebUI launch issue in Google Colab.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please run **Cell 4 -> Doctor (Diagnostics)** in Google Colab and paste the output below (tokens are automatically masked).
+  - type: dropdown
+    id: webui
+    attributes:
+      label: WebUI
+      options:
+        - Forge-Neo
+        - ComfyUI
+        - ReForge
+        - Forge-Classic
+        - SwarmUI
+        - SD.Next
+        - Fooocus
+        - Forge
+        - A1111
+        - ReForge-old
+    validations:
+      required: true
+  - type: dropdown
+    id: gpu
+    attributes:
+      label: Colab Runtime GPU
+      options:
+        - T4
+        - L4
+        - A100
+        - V100 / Other GPU
+        - CPU (No GPU)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and the exact step (Cell 1, Cell 2, Cell 3, or Cell 4) where it occurred.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Doctor (Diagnostics) Output & Error Logs
+      description: Paste the output from Cell 4 -> Doctor (Diagnostics) and any relevant error messages.
+      render: text
+    validations:
+      required: true

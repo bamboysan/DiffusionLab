@@ -21,12 +21,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
-from core import PROJECT_NAME, REPO_URL, __version__
+from core import PROJECT_NAME, REPO_URL
 from core.logger import CLEAR_LINE, DIM, GREEN, RESET, log_error, log_info, log_ok, log_warn
-from core.paths import get_tokens, is_kaggle
+from core.paths import get_tokens
 
 MODEL_EXTENSIONS = {".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf"}
-DEFAULT_USER_AGENT = f"Mozilla/5.0 (compatible; {PROJECT_NAME}/{__version__}; +{REPO_URL})"
+DEFAULT_USER_AGENT = f"Mozilla/5.0 (compatible; {PROJECT_NAME}; +{REPO_URL})"
 DEFAULT_MAX_ATTEMPTS = 3
 HF_XET_MAX_ATTEMPTS = 15
 RETRY_BASE_DELAY_SECONDS = 1.5
@@ -385,12 +385,7 @@ class CivitaiClient:
             if resp.status_code != 200 or not resp.content:
                 return
             resized = self._resize_preview(resp.content)
-            if is_kaggle():
-                from core.encryption import encrypt_image_to_path
-
-                encrypt_image_to_path(resized, out_path)
-            else:
-                out_path.write_bytes(resized.read())
+            out_path.write_bytes(resized.read())
         except Exception:
             pass
 

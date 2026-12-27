@@ -39,8 +39,8 @@ from core.env import (
     is_native_python_env,
 )
 from core.logger import log_error, log_info, log_warn
-from core.paths import ensure_tmp_dirs, get_state_dir, is_kaggle, load_state, resolve_paths
-from core.registry import DEFAULT_ENCRYPTION_KEY, TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY, resolve_webui_name
+from core.paths import ensure_tmp_dirs, get_state_dir, load_state, resolve_paths
+from core.registry import TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY, resolve_webui_name
 from core.tunnel import TunnelManager
 
 LEGACY_TORCH_LOAD_UIS = frozenset({"A1111", "Forge", "ReForge-old", "Fooocus"})
@@ -439,8 +439,6 @@ def build_launch_command(
     if spec["family"] == "a1111_forge":
         joined = re.sub(r"(?<!\S)--share(?!\S)", "", joined)
         joined = re.sub(r"\s{2,}", " ", joined).strip()
-        if is_kaggle() and "--encrypt-pass" not in joined:
-            joined = f"{joined} --encrypt-pass={DEFAULT_ENCRYPTION_KEY}".strip()
         for ap in allowed_paths or ():
             ap_str = str(ap)
             if ap_str not in joined:

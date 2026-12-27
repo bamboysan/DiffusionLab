@@ -1,4 +1,4 @@
-"""Python runtime isolation, ready-marker verification, ComfyUI deps, and encryption tests."""
+"""Python runtime isolation, streaming progress, ready-marker verification, and ComfyUI deps tests."""
 
 from __future__ import annotations
 
@@ -11,13 +11,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from PIL import Image, PngImagePlugin
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.encryption import PreviewEncryptor
 from core.env import (
     ENV_READY_MARKER,
     _install_native_venv,
@@ -28,6 +25,13 @@ from core.env import (
     install_tunnel_binaries,
     is_native_python_env,
 )
+from core.logger import (
+    _render_card_html,
+    _render_tunnel_card_html,
+    format_transfer_progress,
+    render_card,
+    render_tunnel_card,
+)
 from core.paths import save_state
 from core.registry import PYTHON_ENVS, WEBUI_REGISTRY
 from core.utils import run_doctor
@@ -36,7 +40,7 @@ from scripts.launch import LEGACY_TORCH_LOAD_UIS, build_launch_command
 from scripts.setup import _is_complete_file
 
 
-class EnvDepsAndEncryptionTests(unittest.TestCase):
+class EnvAndDepsTests(unittest.TestCase):
     def test_env_isolation_and_legacy_torch_flags(self) -> None:
         sep = os.pathsep
         polluted_root = str(PYTHON_ENVS["py313_fn"]["path"])
@@ -267,20 +271,45 @@ class EnvDepsAndEncryptionTests(unittest.TestCase):
             (Path(tmp) / "sdxl_vae.safetensors.aria2").write_bytes(b"partial")
             self.assertFalse(_is_complete_file(f))
 
-    def test_encryption_preserves_metadata_across_rgb_conversion(self) -> None:
-        buf = io.BytesIO()
-        img = Image.new("RGB", (8, 8), color=(10, 20, 30))
-        meta = PngImagePlugin.PngInfo()
-        meta.add_text("parameters", "masterpiece, best quality")
-        img.save(buf, format="PNG", pnginfo=meta)
-        buf.seek(0)
+    def test_transfer_progress_and_summary_cards(self) -> None:
+        line_known = format_transfer_progress(
+            "FN-Torch2121-cu130-1.tar.lz4",
+            done_bytes=500 * 1024 * 1024,
+            total_bytes=1000 * 1024 * 1024,
+            elapsed=10.0,
+        )
+        self.assertIn("50%", line_known)
+        self.assertIn("50.0 MB/s", line_known)
+        self.assertIn("ETA 0m10s", line_known)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            out_path = Path(tmp) / "enc.png"
-            PreviewEncryptor().save(buf, out_path)
-            with Image.open(out_path) as enc:
-                self.assertEqual(enc.info.get("Encrypt"), "pixel_shuffle_3")
-                self.assertTrue(enc.info.get("parameters", "").startswith("ENC:"))
+        line_unknown = format_transfer_progress(
+            "archive.tar.lz4",
+            done_bytes=200 * 1024 * 1024,
+            total_bytes=None,
+            elapsed=4.0,
+        )
+        self.assertIn("200 MB", line_unknown)
+        self.assertIn("50.0 MB/s", line_unknown)
+
+        card_html = _render_card_html("Setup complete", [("WebUI", "Forge-Neo <neo>")], "Next step")
+        self.assertIn("Forge-Neo &lt;neo&gt;", card_html)
+        self.assertIn("Next step", card_html)
+
+        tunnel_html = _render_tunnel_card_html(
+            [("Cloudflared", "https://demo.trycloudflare.com", "Primary")],
+            "Public URLs",
+            "Backup note",
+        )
+        self.assertIn('href="https://demo.trycloudflare.com"', tunnel_html)
+        self.assertIn("Open WebUI", tunnel_html)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertFalse(render_card("Setup complete", [("WebUI", "Forge-Neo")]))
+            self.assertFalse(render_tunnel_card([("Cloudflared", "https://demo.trycloudflare.com", "Primary")]))
+        out = buf.getvalue()
+        self.assertIn("Forge-Neo", out)
+        self.assertIn("https://demo.trycloudflare.com", out)
 
     def test_stream_extract_missing_tool_fallback_and_doctor_masks_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -9,13 +9,17 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
+
+import requests
 
 from core.downloader import download_url
-from core.logger import log_error, log_info, log_ok, log_warn
-from core.paths import is_kaggle
+from core.logger import CLEAR_LINE, format_transfer_progress, log_error, log_info, log_ok, log_warn
 from core.registry import PYTHON_ENVS, TMP_DIR, TUNNEL_BINARIES, WEBUI_REGISTRY
 
 ENV_READY_MARKER = ".diffusionlab-env-ready"
+STREAM_CHUNK_BYTES = 1024 * 1024
+PROGRESS_INTERVAL_SECONDS = 0.5
 
 
 def _run_quiet(cmd: str) -> int:
@@ -49,17 +53,33 @@ def _extract_lz4_tar(archive_path: Path, dest_dir: Path) -> bool:
     return lz4_rc == 0 and tar_rc == 0
 
 
+def _probe_remote_size(url: str) -> int | None:
+    """Return the remote Content-Length (following redirects) or None when unknown."""
+    try:
+        with requests.head(url, allow_redirects=True, timeout=15) as resp:
+            if resp.status_code >= 400:
+                return None
+            raw = resp.headers.get("Content-Length")
+            size = int(raw) if raw else 0
+            return size if size > 0 else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
 def _stream_extract_lz4_tar(archive_url: str, dest_dir: Path) -> bool:
-    """Stream .tar.lz4 directly via curl | lz4 -dc | tar -xf - with zero temporary archive file."""
+    """Stream .tar.lz4 via curl -> lz4 -dc -> tar -xf - with a live progress line and no temp archive."""
     if not all(shutil.which(tool) is not None for tool in ("curl", "lz4", "tar")):
         return False
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     archive_name = Path(archive_url).name
-    log_info(f"Streaming runtime archive {archive_name}...")
+    total_bytes = _probe_remote_size(archive_url)
     curl_proc: subprocess.Popen | None = None
     lz4_proc: subprocess.Popen | None = None
     tar_proc: subprocess.Popen | None = None
+    copied = 0
+    started = time.monotonic()
+    last_print = 0.0
     try:
         curl_proc = subprocess.Popen(
             ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", archive_url],
@@ -68,12 +88,10 @@ def _stream_extract_lz4_tar(archive_url: str, dest_dir: Path) -> bool:
         )
         lz4_proc = subprocess.Popen(
             ["lz4", "-dc"],
-            stdin=curl_proc.stdout,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        if curl_proc.stdout is not None:
-            curl_proc.stdout.close()
         tar_proc = subprocess.Popen(
             ["tar", "-C", str(dest_dir), "-xf", "-"],
             stdin=lz4_proc.stdout,
@@ -82,11 +100,40 @@ def _stream_extract_lz4_tar(archive_url: str, dest_dir: Path) -> bool:
         )
         if lz4_proc.stdout is not None:
             lz4_proc.stdout.close()
+        assert curl_proc.stdout is not None and lz4_proc.stdin is not None
+
+        pump_ok = True
+        try:
+            while True:
+                chunk = curl_proc.stdout.read(STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                lz4_proc.stdin.write(chunk)
+                copied += len(chunk)
+                now = time.monotonic()
+                if now - last_print >= PROGRESS_INTERVAL_SECONDS:
+                    last_print = now
+                    sys.stdout.write(CLEAR_LINE + format_transfer_progress(archive_name, copied, total_bytes, now - started))
+                    sys.stdout.flush()
+        except OSError:
+            pump_ok = False
+        finally:
+            for stream in (lz4_proc.stdin, curl_proc.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
         tar_rc = tar_proc.wait()
         lz4_rc = lz4_proc.wait()
         curl_rc = curl_proc.wait()
-        return curl_rc == 0 and lz4_rc == 0 and tar_rc == 0
+        ok = pump_ok and curl_rc == 0 and lz4_rc == 0 and tar_rc == 0
+        final_line = format_transfer_progress(archive_name, copied, total_bytes, time.monotonic() - started)
+        sys.stdout.write(f"{CLEAR_LINE}{final_line}\n")
+        sys.stdout.flush()
+        if not ok:
+            log_warn(f"Streaming {archive_name} failed; retrying with a regular download.")
+        return ok
     except Exception:
         for proc in (tar_proc, lz4_proc, curl_proc):
             if proc is not None and proc.poll() is None:
@@ -158,6 +205,11 @@ def _has_host_nvidia_gpu() -> bool:
         )
         return proc.returncode == 0
     return False
+
+
+def has_host_nvidia_gpu() -> bool:
+    """Public helper: True when the Colab runtime exposes an NVIDIA GPU."""
+    return _has_host_nvidia_gpu()
 
 
 def _verify_python_env(
@@ -369,9 +421,6 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
             return False
 
     activate_python_env(ui)
-
-    if is_kaggle():
-        _run_quiet("rm -f /usr/lib/python3.10/sitecustomize.py")
 
     log_ok(f"Python {version} runtime ready")
     return True

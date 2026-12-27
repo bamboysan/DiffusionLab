@@ -2,16 +2,15 @@
 
 # DiffusionLab
 
-**Cloud Workbench & Resilient Launcher for Generative AI WebUIs**
+**Google Colab Launcher & Workbench for Generative AI WebUIs**
 
 [![Open in Colab](https://img.shields.io/badge/Google_Colab-Open_Notebook-2563eb?style=for-the-badge&logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
 
 [![CI](https://img.shields.io/github/actions/workflow/status/bamboysan/DiffusionLab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=111827)](https://github.com/bamboysan/DiffusionLab/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-Google_Colab-1f2937?style=flat-square&labelColor=111827)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
 [![WebUIs](https://img.shields.io/badge/WebUIs-10_Supported-1f2937?style=flat-square&labelColor=111827)](#supported-webuis)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.12.1_%7C_CUDA_13.0-1f2937?style=flat-square&labelColor=111827)](https://github.com/bamboysan/DiffusionLab)
 [![Python](https://img.shields.io/badge/Python-3.10--3.13-1f2937?style=flat-square&labelColor=111827)](https://github.com/bamboysan/DiffusionLab)
 [![Last Commit](https://img.shields.io/github/last-commit/bamboysan/DiffusionLab?style=flat-square&color=1f2937&labelColor=111827)](https://github.com/bamboysan/DiffusionLab/commits/main)
-[![Stars](https://img.shields.io/github/stars/bamboysan/DiffusionLab?style=flat-square&color=1f2937&labelColor=111827)](https://github.com/bamboysan/DiffusionLab/stargazers)
 [![License](https://img.shields.io/github/license/bamboysan/DiffusionLab?style=flat-square&color=1f2937&labelColor=111827)](LICENSE)
 
 </div>
@@ -20,14 +19,25 @@
 
 ## Overview
 
-**DiffusionLab** is a clean, modular runtime manager for launching and maintaining 10 open-source Generative AI WebUIs on **Google Colab** and **Kaggle**. It is engineered for long, uninterrupted sessions: isolated per-WebUI Python runtimes, self-healing multi-tunnel failover, native Colab form downloads with persistent Drive presets, automatic Google Drive folder & settings synchronization, and verified up-to-date extension manifests.
+**DiffusionLab** is a clean Google Colab notebook and runtime manager for installing, downloading models into, and launching 10 open-source Generative AI WebUIs. It is built for long, hassle-free sessions with persistent Google Drive storage, automatic settings backup, self-healing public tunnels, and curated extension lists.
+
+## Features
+
+- **10 WebUIs in One Notebook:** Switch between Forge-Neo, ComfyUI, ReForge, Forge-Classic, SwarmUI, SD.Next, Fooocus, Forge, A1111, and ReForge-old from a single dropdown.
+- **Fast Isolated Runtimes:** Streams prebuilt PyTorch + CUDA environments with live download progress and automatic native fallback if the Colab GPU driver does not match.
+- **Resilient Public URLs:** `Auto` mode starts **Cloudflared**, **Gradio**, and **Pinggy** together with clickable **Open WebUI** buttons. If one tunnel drops or expires, only that tunnel reconnects while the WebUI stays running.
+- **Persistent Google Drive Storage:** Automatically creates organized Drive folders for every model type, detects manually uploaded files on launch, and backs up WebUI settings every 30 seconds.
+- **Native Colab Form Downloader & Presets:** Paste multiple Civitai (`civitai.com` / `civitai.red`), HuggingFace, GitHub, or Google Drive URLs per category (`URL1, URL2` or `URL | custom.safetensors`) and save reusable presets to `MyDrive/DiffusionLab/downloads.json`.
+- **Safe Credential Handling:** Reads `CIVITAI_API_KEY` and `HF_TOKEN` directly from **Google Colab Secrets** when form fields are left blank.
+- **Built-in Diagnostics:** Run **Cell 4 -> Doctor (Diagnostics)** anytime to inspect GPU, Python/CUDA status, free disk space, Drive links, and active tunnels.
 
 ## Quick Start
 
-1. Open [DiffusionLab_Colab.ipynb](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb) in Google Colab and select a GPU runtime (`T4`, `L4`, or `A100`).
-2. Run **Cell 1 (Setup)** — select your WebUI, enable Google Drive sync, and optionally add tokens (or configure Colab Secrets `CIVITAI_API_KEY` / `HF_TOKEN`).
-3. Run **Cell 2 (Download Models)** — paste one or more comma-separated URLs into any native form field, or load your saved `downloads.json` preset from Drive.
-4. Run **Cell 3 (Launch)** — open the primary **Cloudflared** or backup **Gradio / Pinggy** URL.
+1. Open [DiffusionLab_Colab.ipynb](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb) in Google Colab.
+2. Select a GPU runtime via **Runtime -> Change runtime type -> T4, L4, or A100 GPU**.
+3. Run **Cell 1 (Setup)** — pick your WebUI, keep `Google_Drive` enabled to persist models and settings, and optionally configure Colab Secrets (`CIVITAI_API_KEY` / `HF_TOKEN`).
+4. Run **Cell 2 (Download Models)** — paste model URLs or load your saved `downloads.json` preset from Google Drive.
+5. Run **Cell 3 (Launch)** — click **Open WebUI** on the primary **Cloudflared** or backup **Gradio / Pinggy** URL card.
 
 ## Supported WebUIs
 
@@ -44,19 +54,9 @@
 | **A1111** | `AUTOMATIC1111/stable-diffusion-webui` | `master` | `7860` | `--xformers` |
 | **ReForge-old** | `Panchovix/stable-diffusion-webui-reForge` | `main-pre-newbackend` | `7860` | `--xformers --cuda-stream` |
 
-## Key Engineering Highlights
-
-- **Single-Clone Architecture:** Clones this repository once into `.diffusionlab`; all configs, themes, and verified extension lists are loaded locally with zero redundant HTTP calls.
-- **Isolated Runtimes & Native Fallback:** Provisions prebuilt PyTorch 2.12.1 + CUDA 13.0 environments per WebUI without polluting Colab's host kernel ABI, with automatic `uv`/venv fallback, `ffmpeg` for video workflows, `.NET 10 + 8` for SwarmUI, and `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` for legacy WebUIs.
-- **Self-Healing Multi-Tunnel Watchdog:** `Auto` mode exposes the running WebUI simultaneously via **Cloudflared** (primary), **Gradio** (backup 1), and **Pinggy** (backup 2). If a single tunnel disconnects or expires, only that tunnel reconnects automatically while the WebUI and sibling URLs stay online.
-- **Native Colab Form Downloader & Drive Presets:** Paste multiple URLs per category (`URL1, URL2`, optional custom filename via `URL | filename.safetensors`), save reusable presets to `MyDrive/DiffusionLab/downloads.json`, skip already-downloaded files, and resume interrupted transfers automatically (`aria2c -c`).
-- **Persistent Settings & Manual Drive Uploads:** Automatically provisions all model folders in Google Drive, refreshes symlinks on Setup, Download, and Launch so manually uploaded files are always detected, and continuously syncs WebUI settings (`config.json`, `ui-config.json`, `styles.csv`, ComfyUI `user/`, SwarmUI `Data/`, Fooocus `config.txt`) every 30 seconds.
-- **Colab Secrets Integration:** Automatically reads `CIVITAI_API_KEY` and `HF_TOKEN` from Google Colab Secrets (`google.colab.userdata`) when form inputs are left blank.
-- **Auto-Cached ComfyUI Dependency Resolver:** PEP 508 aware, hashes `requirements.txt` and `custom_nodes/` to skip unchanged runs automatically, preserves pinned Torch/CUDA/xFormers wheels, and executes `install.py` inside each node's directory.
-
 ## Google Drive Layout
 
-Enabling `Google_Drive` creates and synchronizes the following layout under `MyDrive/<Drive_Folder>/`:
+Enabling `Google_Drive` creates and synchronizes this folder tree under `MyDrive/<Drive_Folder>/`:
 
 ```text
 MyDrive/DiffusionLab/
@@ -78,55 +78,53 @@ MyDrive/DiffusionLab/
 
 ## Colab Secrets & Token Resolution
 
-Tokens are optional and never written into source files. DiffusionLab resolves credentials in this order:
+Tokens are optional and never saved inside source files. DiffusionLab checks credentials in this order:
 
 1. Form fields in **Cell 1 (Setup)**
 2. Environment variables (`CIVITAI_API_KEY`, `HF_TOKEN`)
-3. Local runtime state (`.diffusionlab-state/state.json`)
+3. Local session state (`.diffusionlab-state/state.json`)
 4. **Google Colab Secrets** (`CIVITAI_API_KEY` / `CIVITAI_KEY`, `HF_TOKEN` / `HF_READ_TOKEN`)
 
 ## Notebook Magics & Workspace Variables
 
-After **Setup**, these variables and IPython magics are available in any cell:
+After **Cell 1 (Setup)** finishes, these IPython variables and line magics are available in any Colab cell:
 
 - **Path Variables:** `$WebUI`, `$Models`, `$CKPT`, `$LORA`, `$VAE`, `$TE`, `$ControlNet`, `$ADetailer`, `$Upscalers`, `$Embeddings`, `$UNET`, `$CLIP`, `$DiffusionModels`, `$Extensions`, `$WebUI_Output`
 - **Magics:** `%doctor`, `%download`, `%clone`, `%storage`, `%list_models`, `%tunnels`, `%sync_drive`, `%backup_settings`, `%clean_cache`, `%zip_output`, `%update_webui`, `%set_tokens`
 
-## Project Structure
+## Troubleshooting & FAQ
 
-```text
-DiffusionLab/
-├── core/
-│   ├── registry.py        # 10-WebUI registry, Python runtimes, default assets
-│   ├── logger.py          # Centralized ANSI and structured logging helpers
-│   ├── paths.py           # Environment detection, Colab Secrets, state & paths
-│   ├── env.py             # System tools, isolated Python runtimes, .NET, tunnels
-│   ├── downloader.py      # Civitai (.com/.red), HF, GDrive, GitHub, aria2c/curl
-│   ├── tunnel.py          # Self-healing multi-tunnel watchdog
-│   ├── gradio_tunnel.py   # Standalone Gradio FRP tunnel runner
-│   ├── drive.py           # Google Drive provisioning, file links & settings sync
-│   ├── encryption.py      # Optional Kaggle preview encryption
-│   └── utils.py           # Interactive IPython utility magics
-├── scripts/
-│   ├── setup.py           # Unified installer CLI
-│   ├── download_models.py # Native form batch downloader & preset manager
-│   ├── launch.py          # Unified WebUI launcher with process-group cleanup
-│   ├── startup.py         # IPython profile startup hook
-│   └── comfy_deps.py      # Auto-cached ComfyUI dependency resolver
-├── config/                # Minimal dark theme, CSS, and curated extension lists
-├── notebook/
-│   └── DiffusionLab_Colab.ipynb
-├── tests/                 # Modular verification suites (integrity, downloader, drive, env, tunnel)
-└── pyproject.toml         # Package metadata, pytest, ruff, and mypy configuration
-```
+- **Models uploaded manually to Google Drive do not show up in the WebUI:**
+  Run **Cell 4 -> `Sync Drive Files`** (or restart **Cell 3 (Launch)**), then click the refresh icon next to the model dropdown in the WebUI.
+- **Public tunnel URL disconnects or stops responding:**
+  Click one of the backup URLs (**Gradio** or **Pinggy**) in the tunnel card, or wait a few seconds for the disconnected tunnel to auto-reconnect. You can view currently live URLs anytime via **Cell 4 -> `Show Tunnel URLs`**.
+- **WebUI exits on startup after an upstream breaking update (for example Forge-Neo `! ALERT !`):**
+  DiffusionLab automatically synchronizes `VERSION_UID` in `config.json` and clears incompatible `ui-config.json` files during Setup and Launch. If an old broken setting persists on Google Drive, remove `MyDrive/DiffusionLab/settings/<webui>/ui-config.json` and re-run **Cell 3 (Launch)**.
+- **Running out of Colab disk space or Google Drive quota:**
+  Run **Cell 4 -> `Storage`** to inspect free space, run **Cell 4 -> `Clean Cache`** (or `%clean_cache --hf` to also purge the HuggingFace cache), or set `Save_To = "Local (Session)"` in Cell 2 for temporary checkpoints.
+- **Colab GPU unavailable / slow CPU mode warning:**
+  Switch the notebook to a GPU runtime (**Runtime -> Change runtime type -> GPU**). If your Colab free GPU quota is temporarily exhausted, wait for quota reset before launching.
+- **Need to report an issue:**
+  Run **Cell 4 -> `Doctor (Diagnostics)`** and paste the output into a [GitHub Bug Report](https://github.com/bamboysan/DiffusionLab/issues/new/choose).
 
-## Verification
+## Credits & Acknowledgments
 
-Run the automated test suite locally (via standalone runner or `pytest`):
+DiffusionLab was originally inspired by [gutris1/segsmaker](https://github.com/gutris1/segsmaker) (MIT License, Copyright (c) 2024 gutris1), which also hosts the prebuilt Python/PyTorch runtime archives and curated extension ecosystem.
 
-```bash
-python -W error::ResourceWarning tests/test_suite.py
-```
+All supported WebUIs and tunnel tools belong to their respective upstream authors and communities:
+
+- [Haoming02/sd-webui-forge-classic](https://github.com/Haoming02/sd-webui-forge-classic) (Forge-Neo & Forge-Classic)
+- [Comfy-Org/ComfyUI](https://github.com/Comfy-Org/ComfyUI)
+- [Panchovix/stable-diffusion-webui-reForge](https://github.com/Panchovix/stable-diffusion-webui-reForge)
+- [mcmonkeyprojects/SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI)
+- [vladmandic/sdnext](https://github.com/vladmandic/sdnext)
+- [lllyasviel/Fooocus](https://github.com/lllyasviel/Fooocus) and [lllyasviel/stable-diffusion-webui-forge](https://github.com/lllyasviel/stable-diffusion-webui-forge)
+- [AUTOMATIC1111/stable-diffusion-webui](https://github.com/AUTOMATIC1111/stable-diffusion-webui)
+- [Cloudflare Tunnel](https://github.com/cloudflare/cloudflared), [Gradio](https://github.com/gradio-app/gradio), [Pinggy](https://pinggy.io), [Ngrok](https://ngrok.com), and [zrok](https://github.com/openziti/zrok)
+
+## Contributing
+
+For the codebase layout, architecture notes, and local test/lint instructions, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

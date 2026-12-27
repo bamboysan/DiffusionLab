@@ -11,10 +11,6 @@ from typing import Any
 from core.registry import TMP_DIR, TMP_SUBDIRS, WEBUI_REGISTRY
 
 
-def is_kaggle() -> bool:
-    return "KAGGLE_DATA_PROXY_TOKEN" in os.environ or Path("/kaggle/working").exists()
-
-
 def is_colab() -> bool:
     return (
         "COLAB_RELEASE_TAG" in os.environ
@@ -27,8 +23,6 @@ def get_home_dir() -> Path:
     override = os.environ.get("DIFFUSIONLAB_HOME")
     if override:
         return Path(override)
-    if is_kaggle():
-        return Path("/kaggle/working")
     if is_colab():
         return Path("/content")
     return Path.cwd()

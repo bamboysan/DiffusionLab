@@ -17,7 +17,6 @@ from core.paths import (
     get_state_dir,
     get_tokens,
     is_colab,
-    is_kaggle,
     load_state,
     resolve_paths,
     save_state,
@@ -324,7 +323,7 @@ def run_doctor(_line: str = "") -> dict[str, object]:
     from core.env import ENV_READY_MARKER, _verify_python_env, get_python_env_dir
     from core.tunnel import TunnelManager
 
-    platform_name = "Colab" if is_colab() else ("Kaggle" if is_kaggle() else "Local")
+    platform_name = "Colab" if is_colab() else "Local"
     home_dir = get_home_dir()
     state = load_state()
     ui = state.get("ui") if state.get("ui") in WEBUI_REGISTRY else None

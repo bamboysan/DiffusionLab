@@ -1,4 +1,4 @@
-"""Unified installer for DiffusionLab (Colab and Kaggle)."""
+"""Unified Google Colab installer for DiffusionLab."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core import PROJECT_NAME, __version__
+from core import PROJECT_NAME
 from core.downloader import (
     clone_repo,
     download_url,
@@ -30,17 +30,17 @@ from core.drive import (
 )
 from core.env import (
     ensure_system_packages,
+    has_host_nvidia_gpu,
     install_dotnet_for_swarm,
     install_python_env,
     install_tunnel_binaries,
 )
-from core.logger import log_error, log_info, log_warn
+from core.logger import log_error, log_info, log_step, log_warn, render_card
 from core.paths import (
     WorkspacePaths,
     ensure_tmp_dirs,
     export_paths_to_ipython,
     get_colab_secret,
-    is_kaggle,
     resolve_paths,
     save_state,
 )
@@ -136,8 +136,6 @@ def _install_extensions(paths: WorkspacePaths) -> None:
         if manifest.exists():
             log_info(f"Installing {paths.ui} extensions")
             clone_repo(manifest, cwd=paths.extensions)
-        if is_kaggle() and spec["family"] == "a1111_forge":
-            clone_repo("https://github.com/gutris1/sd-image-encryption", cwd=paths.extensions)
 
 
 def _is_complete_file(path: Path, min_bytes: int = 1024) -> bool:
@@ -174,7 +172,7 @@ def _install_default_vae(paths: WorkspacePaths, drive_root: Path | None = None) 
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=f"{PROJECT_NAME} Installer v{__version__}")
+    parser = argparse.ArgumentParser(description=f"{PROJECT_NAME} Google Colab Installer")
     parser.add_argument(
         "--webui",
         required=True,
@@ -258,10 +256,19 @@ def run_setup(args: argparse.Namespace) -> int:
         }
     )
 
-    log_info(f"{PROJECT_NAME} v{__version__} -- Setting up {ui}")
+    total_steps = 8
+    log_info(f"{PROJECT_NAME} -- Setting up {ui}")
+    if not has_host_nvidia_gpu():
+        log_warn(
+            "No NVIDIA GPU detected. In Colab choose Runtime > Change runtime type > T4 GPU "
+            "(or better) before running Setup; WebUIs will otherwise run in slow CPU mode."
+        )
+
+    log_step(1, total_steps, "Preparing system tools")
     _install_startup_hook()
     ensure_system_packages()
 
+    log_step(2, total_steps, f"Preparing Python runtime for {ui}")
     if not install_python_env(ui, native_fallback=args.native_env):
         return 1
 
@@ -270,18 +277,19 @@ def run_setup(args: argparse.Namespace) -> int:
 
     already_installed = paths.webui.exists() and (paths.webui / ".git").exists()
     if already_installed:
-        log_info(f"Updating existing {ui} repository")
+        log_step(3, total_steps, f"Updating {ui} repository")
         subprocess.run(
             ["git", "-C", str(paths.webui), "pull", "--ff-only", "origin", spec["branch"]],
             check=False,
         )
     else:
-        log_info(f"Cloning {ui} ({spec['branch']})")
+        log_step(3, total_steps, f"Cloning {ui} ({spec['branch']})")
         clone_cmd = f"-b {spec['branch']} {spec['repo']} {spec['dir_name']}"
         if not clone_repo(clone_cmd, cwd=paths.home, shallow=True):
             log_error(f"Failed to clone {ui} repository.")
             return 1
 
+    log_step(4, total_steps, "Configuring model folders, theme, and settings")
     paths.ensure_dirs()
     _setup_symlinks(paths)
     _apply_webui_configs(paths)
@@ -289,10 +297,12 @@ def run_setup(args: argparse.Namespace) -> int:
     if spec.get("needs_dotnet"):
         install_dotnet_for_swarm(paths.webui)
 
+    log_step(5, total_steps, "Installing tunnel tools")
     install_tunnel_binaries(REPO_ROOT)
 
     drive_root = None
     if args.gdrive:
+        log_step(6, total_steps, "Syncing Google Drive")
         custom_links = None
         raw_custom = os.environ.get("DIFFUSIONLAB_CUSTOM_LINKS")
         if raw_custom:
@@ -306,7 +316,10 @@ def run_setup(args: argparse.Namespace) -> int:
             custom_links=custom_links,
             prefer_drive_settings=not already_installed,
         )
+    else:
+        log_step(6, total_steps, "Google Drive sync (disabled)")
 
+    log_step(7, total_steps, "Checking default VAE and upscalers")
     if not args.no_sdxl_vae:
         _install_default_vae(paths, drive_root=drive_root)
 
@@ -317,7 +330,10 @@ def run_setup(args: argparse.Namespace) -> int:
         refresh_drive_links(paths, drive_folder=args.drive_folder)
 
     if not args.no_extensions:
+        log_step(8, total_steps, "Installing extensions")
         _install_extensions(paths)
+    else:
+        log_step(8, total_steps, "Extensions (skipped)")
 
     export_paths_to_ipython(ui)
     register_download_magics()
@@ -331,19 +347,28 @@ def run_setup(args: argparse.Namespace) -> int:
         except Exception:
             pass
 
-    print(f"--- {PROJECT_NAME} Ready ---")
-    print(f"WebUI        : {ui} ({spec['branch']})")
-    print(f"Directory    : {paths.webui}")
-    print(f"Default Port : {spec['port']}")
-    print(f"Default Args : {spec['default_args']}")
-    print(f"Default VAE  : sdxl_vae.safetensors ({'Installed' if not args.no_sdxl_vae else 'Skipped'})")
+    summary_rows: list[tuple[str, str]] = [
+        ("WebUI", f"{ui} ({spec['branch']})"),
+        ("Directory", str(paths.webui)),
+        ("Default Port", str(spec["port"])),
+        ("Default Args", str(spec["default_args"]) or "-"),
+        ("Default VAE", "sdxl_vae.safetensors" if not args.no_sdxl_vae else "Skipped"),
+    ]
     if drive_root is not None:
-        print(f"Google Drive : {drive_root}")
-        print(f"Settings Sync: {drive_root / 'settings' / spec['config_dir']}")
-        print(f"Drive Folders: {', '.join(DRIVE_MODEL_FOLDERS)}")
+        summary_rows.extend(
+            [
+                ("Google Drive", str(drive_root)),
+                ("Settings Sync", str(drive_root / "settings" / spec["config_dir"])),
+                ("Drive Folders", ", ".join(DRIVE_MODEL_FOLDERS)),
+            ]
+        )
     else:
-        print("Google Drive : Disabled")
-    print("----------------------------")
+        summary_rows.append(("Google Drive", "Disabled"))
+    render_card(
+        "Setup complete",
+        summary_rows,
+        footer="Next: optionally run 2. Download Models, then run 3. Launch.",
+    )
     return 0
 
 

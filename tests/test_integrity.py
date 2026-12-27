@@ -52,7 +52,7 @@ class ProjectIntegrityTests(unittest.TestCase):
 
     def test_all_python_files_compile(self) -> None:
         py_files = list(REPO_ROOT.rglob("*.py"))
-        self.assertGreaterEqual(len(py_files), 18)
+        self.assertGreaterEqual(len(py_files), 17)
         for path in py_files:
             py_compile.compile(str(path), doraise=True)
 
@@ -67,8 +67,10 @@ class ProjectIntegrityTests(unittest.TestCase):
         checked = [
             REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb",
             REPO_ROOT / "README.md",
+            REPO_ROOT / "CONTRIBUTING.md",
             *REPO_ROOT.glob("core/**/*.py"),
             *REPO_ROOT.glob("scripts/*.py"),
+            *REPO_ROOT.glob(".github/ISSUE_TEMPLATE/*.yml"),
         ]
         for path in checked:
             text = path.read_text(encoding="utf-8")
@@ -76,6 +78,30 @@ class ProjectIntegrityTests(unittest.TestCase):
                 EMOJI_PATTERN.search(text),
                 msg=f"Found emoji in {path.relative_to(REPO_ROOT)}",
             )
+
+    def test_colab_only_and_no_version_exposure(self) -> None:
+        import core
+
+        self.assertFalse(hasattr(core, "__version__"))
+        self.assertFalse((REPO_ROOT / "core" / "encryption.py").exists())
+        for path in (
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "CONTRIBUTING.md",
+            REPO_ROOT / "pyproject.toml",
+            REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb",
+            *REPO_ROOT.glob("core/**/*.py"),
+            *REPO_ROOT.glob("scripts/*.py"),
+        ):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("kaggle", text.lower(), msg=f"Unexpected Kaggle reference in {path.relative_to(REPO_ROOT)}")
+
+        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Troubleshooting & FAQ", readme_text)
+        self.assertIn("## Credits & Acknowledgments", readme_text)
+        self.assertIn("gutris1/segsmaker", readme_text)
+        self.assertIn("CONTRIBUTING.md", readme_text)
+        self.assertNotIn("github/stars/", readme_text)
+        self.assertTrue((REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").is_file())
 
     def test_notebook_header_logos_and_native_forms(self) -> None:
         nb_path = REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb"

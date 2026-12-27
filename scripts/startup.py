@@ -13,7 +13,7 @@ def _find_repo_dir() -> Path | None:
     if env_repo and Path(env_repo).exists():
         return Path(env_repo)
 
-    for home in (Path("/content"), Path("/kaggle/working"), Path.home()):
+    for home in (Path("/content"), Path.home()):
         state_file = home / ".diffusionlab-state" / "state.json"
         if state_file.exists():
             try:
