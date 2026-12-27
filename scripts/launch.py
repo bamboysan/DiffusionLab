@@ -20,7 +20,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.drive import SettingsSyncWatcher, get_drive_root, mount_drive, refresh_drive_links, restore_webui_settings
+from core.drive import (
+    DRIVE_MOUNT_POINT,
+    SettingsSyncWatcher,
+    ensure_webui_model_bridges,
+    get_drive_root,
+    get_settings_drive_dir,
+    mount_drive,
+    refresh_drive_links,
+    restore_webui_settings,
+    sync_webui_version_uid,
+)
 from core.env import (
     activate_python_env,
     build_webui_subprocess_env,
@@ -381,6 +391,7 @@ def build_launch_command(
     use_default_args: bool,
     cpu_mode: bool,
     port: int,
+    allowed_paths: list[Path] | None = None,
 ) -> str:
     spec = WEBUI_REGISTRY[ui]
     arg_parts: list[str] = []
@@ -403,6 +414,13 @@ def build_launch_command(
         joined = re.sub(r"\s{2,}", " ", joined).strip()
         if is_kaggle() and "--encrypt-pass" not in joined:
             joined = f"{joined} --encrypt-pass={DEFAULT_ENCRYPTION_KEY}".strip()
+        for ap in allowed_paths or ():
+            ap_str = str(ap)
+            if ap_str not in joined:
+                joined = f'{joined} --gradio-allowed-path="{ap_str}"'.strip()
+    elif ui == "SD.Next" and allowed_paths and "--allowed-paths" not in joined:
+        quoted = " ".join(f'"{ap}"' for ap in allowed_paths)
+        joined = f"{joined} --allowed-paths {quoted}".strip()
 
     if ui == "SwarmUI" and "--host" not in joined:
         joined = f"{joined} --host 127.0.0.1".strip()
@@ -454,16 +472,19 @@ def run_launch(args: argparse.Namespace) -> int:
     activate_python_env(ui)
     install_tunnel_binaries(REPO_ROOT)
     ensure_tmp_dirs()
+    ensure_webui_model_bridges(paths)
     _clean_checkpoints(paths.webui)
 
     if state.get("gdrive") and get_drive_root() is None:
         mount_drive()
-    drive_active = get_drive_root() is not None
+    drive_root = get_drive_root()
+    drive_active = drive_root is not None
     if drive_active:
         linked = refresh_drive_links(paths)
         restored = restore_webui_settings(paths, prefer_drive=False)
         if linked or restored:
             log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
+    sync_webui_version_uid(paths.webui, drive_settings_dir=get_settings_drive_dir(paths))
 
     spec = WEBUI_REGISTRY[ui]
     python_exe = get_python_executable(ui, warn_on_fallback=True)
@@ -513,6 +534,12 @@ def run_launch(args: argparse.Namespace) -> int:
         return 1
     port = resolved_port
 
+    extra_allowed: list[Path] = []
+    if TMP_DIR.exists():
+        extra_allowed.append(TMP_DIR)
+    if drive_root is not None:
+        extra_allowed.append(DRIVE_MOUNT_POINT if DRIVE_MOUNT_POINT.exists() else drive_root)
+
     cmd = build_launch_command(
         ui=ui,
         python_exe=python_exe,
@@ -520,6 +547,7 @@ def run_launch(args: argparse.Namespace) -> int:
         use_default_args=not args.no_default_args,
         cpu_mode=cpu_mode,
         port=port,
+        allowed_paths=extra_allowed,
     )
 
     tunnel_mode = (args.tunnel or "auto").strip().lower()
@@ -564,6 +592,7 @@ def run_launch(args: argparse.Namespace) -> int:
             "shell": True,
             "cwd": str(paths.webui),
             "env": webui_env,
+            "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
             "text": True,

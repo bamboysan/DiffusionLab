@@ -15,7 +15,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.downloader import clone_repo, download_url
-from core.drive import get_drive_root, mount_drive, refresh_drive_links
+from core.drive import get_drive_root, is_segmentation_detector_name, mount_drive, refresh_drive_links
 from core.logger import log_error, log_info, log_ok, log_warn
 from core.paths import WorkspacePaths, get_state_dir, load_state, resolve_paths
 
@@ -244,7 +244,11 @@ def execute_batch(
             log_warn(f"Skipping {CATEGORY_LABELS[key]}: not supported by {paths.ui}")
             continue
         for url, name in entries:
-            tasks.append((key, dest, url, name))
+            entry_dest = dest
+            if not use_drive and paths.ui == "ComfyUI" and key == "adetailer":
+                sub = "segm" if is_segmentation_detector_name(name or url) else "bbox"
+                entry_dest = dest / sub
+            tasks.append((key, entry_dest, url, name))
 
     if not tasks:
         log_warn("No URLs provided (and no preset entries to download).")

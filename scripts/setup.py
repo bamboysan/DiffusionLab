@@ -21,7 +21,13 @@ from core.downloader import (
     download_url,
     register_download_magics,
 )
-from core.drive import DRIVE_MODEL_FOLDERS, refresh_drive_links, sync_google_drive
+from core.drive import (
+    DRIVE_MODEL_FOLDERS,
+    ensure_webui_model_bridges,
+    refresh_drive_links,
+    sync_google_drive,
+    sync_webui_version_uid,
+)
 from core.env import (
     ensure_system_packages,
     install_dotnet_for_swarm,
@@ -86,6 +92,8 @@ def _setup_symlinks(paths: WorkspacePaths) -> None:
                 continue
         link.symlink_to(source, target_is_directory=True)
 
+    ensure_webui_model_bridges(paths)
+
 
 def _apply_webui_configs(paths: WorkspacePaths) -> None:
     spec = WEBUI_REGISTRY[paths.ui]
@@ -111,6 +119,7 @@ def _apply_webui_configs(paths: WorkspacePaths) -> None:
                 shutil.copy2(ui_config, target_config)
             elif spec.get("use_shared_config", True) and shared_config.exists():
                 shutil.copy2(shared_config, target_config)
+        sync_webui_version_uid(paths.webui)
 
 
 def _install_extensions(paths: WorkspacePaths) -> None:

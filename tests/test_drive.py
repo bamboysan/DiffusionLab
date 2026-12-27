@@ -21,9 +21,11 @@ from core.drive import (
     _merge_dir_no_overwrite,
     backup_webui_settings,
     get_drive_root,
+    is_segmentation_detector_name,
     refresh_drive_links,
     restore_webui_settings,
     sync_google_drive,
+    sync_webui_version_uid,
 )
 from core.paths import resolve_paths
 from core.utils import clean_cache
@@ -282,3 +284,97 @@ class DriveAndCacheTests(unittest.TestCase):
 
                 clean_cache("--hf")
                 self.assertFalse(hf_cache.exists())
+
+    def test_forge_neo_version_uid_config_and_auto_migration(self) -> None:
+        neo_cfg = json.loads((REPO_ROOT / "config" / "forge-neo" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(neo_cfg.get("VERSION_UID"), "PRESET+TORCH215")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_mydrive = base / "MyDrive"
+            paths = resolve_paths("Forge-Neo", home=base / "home", repo=REPO_ROOT)
+            (paths.webui / "modules").mkdir(parents=True, exist_ok=True)
+            (paths.webui / "modules" / "launch_utils.py").write_text(
+                'from typing import Final\nVERSION_UID: Final[str] = "PRESET+TORCH215"\n',
+                encoding="utf-8",
+            )
+
+            drive_settings = fake_mydrive / "DiffusionLab" / "settings" / "forge-neo"
+            drive_settings.mkdir(parents=True, exist_ok=True)
+            (drive_settings / "config.json").write_text(
+                json.dumps({"VERSION_UID": "PY313", "sd_vae": "sdxl_vae.safetensors"}),
+                encoding="utf-8",
+            )
+            (drive_settings / "ui-config.json").write_text('{"legacy": true}', encoding="utf-8")
+            (paths.webui / "ui-config.json").write_text('{"legacy": true}', encoding="utf-8")
+
+            restore_webui_settings(paths, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
+            migrated = json.loads((paths.webui / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(migrated["VERSION_UID"], "PRESET+TORCH215")
+            self.assertEqual(migrated["sd_vae"], "sdxl_vae.safetensors")
+            self.assertFalse((paths.webui / "ui-config.json").exists())
+            self.assertFalse((drive_settings / "ui-config.json").exists())
+            self.assertFalse(sync_webui_version_uid(paths.webui))
+
+    def test_comfyui_ultralytics_bbox_segm_and_sdnext_reforge_swarm_drive_paths(self) -> None:
+        self.assertTrue(is_segmentation_detector_name("person_yolov8m-seg.pt"))
+        self.assertTrue(is_segmentation_detector_name("hand_yolov9_segm.pt"))
+        self.assertFalse(is_segmentation_detector_name("face_yolov8m.pt"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_mydrive = base / "MyDrive"
+            drive_root = fake_mydrive / "DiffusionLab"
+            (drive_root / "adetailer").mkdir(parents=True, exist_ok=True)
+            (drive_root / "diffusion_models").mkdir(parents=True, exist_ok=True)
+            (drive_root / "adetailer" / "face_yolov8m.pt").write_bytes(b"bbox")
+            (drive_root / "adetailer" / "person_yolov8m-seg.pt").write_bytes(b"segm")
+            (drive_root / "diffusion_models" / "flux1_dev_fp8.safetensors").write_bytes(b"flux")
+
+            comfy = resolve_paths("ComfyUI", home=base / "h1", repo=REPO_ROOT)
+            comfy.ensure_dirs()
+            sdnext = resolve_paths("SD.Next", home=base / "h2", repo=REPO_ROOT)
+            sdnext.ensure_dirs()
+            reforge = resolve_paths("ReForge", home=base / "h3", repo=REPO_ROOT)
+            reforge.ensure_dirs()
+            swarm = resolve_paths("SwarmUI", home=base / "h4", repo=REPO_ROOT)
+            swarm.ensure_dirs()
+
+            self.assertEqual(sdnext.te, sdnext.models / "Text-encoder")
+            self.assertEqual(sdnext.controlnet, sdnext.models / "control")
+            self.assertEqual(sdnext.adetailer, sdnext.models / "yolo")
+            self.assertEqual(reforge.diffusion_models, reforge.models / "diffusion_models")
+            self.assertEqual(reforge.unet, reforge.models / "unet")
+            self.assertEqual(swarm.adetailer, swarm.models / "yolov8")
+
+            recorded: list[tuple[Path, Path]] = []
+
+            def _fake_symlink(self_path: Path, target: Path, target_is_directory: bool = False) -> None:
+                recorded.append((self_path, Path(target)))
+
+            with mock.patch.object(Path, "symlink_to", _fake_symlink):
+                refresh_drive_links(comfy, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
+                link_map = dict(recorded)
+                assert comfy.adetailer is not None
+                self.assertEqual(
+                    link_map[comfy.adetailer / "bbox" / "face_yolov8m.pt"],
+                    drive_root / "adetailer" / "face_yolov8m.pt",
+                )
+                self.assertEqual(
+                    link_map[comfy.adetailer / "segm" / "person_yolov8m-seg.pt"],
+                    drive_root / "adetailer" / "person_yolov8m-seg.pt",
+                )
+
+                recorded.clear()
+                refresh_drive_links(sdnext, drive_folder="DiffusionLab", my_drive_override=fake_mydrive)
+                sdnext_map = dict(recorded)
+                assert sdnext.unet is not None
+                assert sdnext.adetailer is not None
+                self.assertEqual(
+                    sdnext_map[sdnext.unet / "flux1_dev_fp8.safetensors"],
+                    drive_root / "diffusion_models" / "flux1_dev_fp8.safetensors",
+                )
+                self.assertEqual(
+                    sdnext_map[sdnext.adetailer / "face_yolov8m.pt"],
+                    drive_root / "adetailer" / "face_yolov8m.pt",
+                )

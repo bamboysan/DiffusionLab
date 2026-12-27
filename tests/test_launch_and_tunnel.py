@@ -458,3 +458,28 @@ class LaunchAndTunnelTests(unittest.TestCase):
         # Mid-session OOM crash after >=90s healthy uptime resets crash counter back to 1
         r_oom, c_oom = should_restart_webui(exit_code=137, uptime_seconds=600.0, crash_count=3, max_crashes=3)
         self.assertEqual((r_oom, c_oom), (True, 1))
+
+    def test_gradio_allowed_paths_injected_for_drive_and_tmp(self) -> None:
+        allowed = [Path("/tmp"), Path("/content/drive")]
+        neo_cmd = build_launch_command(
+            ui="Forge-Neo",
+            python_exe="/tmp/NEO/bin/python3",
+            extra_args="",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7860,
+            allowed_paths=allowed,
+        )
+        self.assertIn(f'--gradio-allowed-path="{Path("/tmp")}"', neo_cmd)
+        self.assertIn(f'--gradio-allowed-path="{Path("/content/drive")}"', neo_cmd)
+
+        sdnext_cmd = build_launch_command(
+            ui="SD.Next",
+            python_exe="/tmp/R-F/bin/python3",
+            extra_args="",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7860,
+            allowed_paths=allowed,
+        )
+        self.assertIn(f'--allowed-paths "{Path("/tmp")}" "{Path("/content/drive")}"', sdnext_cmd)
