@@ -26,6 +26,7 @@ from core.env import (
     build_webui_subprocess_env,
     install_python_env,
     install_tunnel_binaries,
+    is_native_python_env,
 )
 from core.paths import save_state
 from core.registry import PYTHON_ENVS, WEBUI_REGISTRY
@@ -42,10 +43,12 @@ class EnvDepsAndEncryptionTests(unittest.TestCase):
         fake_env = {
             "PATH": f"{polluted_root}/bin{sep}/usr/bin",
             "PYTHONPATH": f"{polluted_root}/lib/python3.13/site-packages{sep}/custom/lib",
+            "MPLBACKEND": "module://matplotlib_inline.backend_inline",
         }
         cleaned = build_webui_subprocess_env("ComfyUI", base_env=fake_env)
         self.assertNotIn("python3.13", cleaned.get("PYTHONPATH", ""))
         self.assertIn("/custom/lib", cleaned.get("PYTHONPATH", ""))
+        self.assertEqual(cleaned.get("MPLBACKEND"), "agg")
 
         for ui in ("A1111", "Forge", "ReForge-old", "Fooocus"):
             self.assertIn(ui, LEGACY_TORCH_LOAD_UIS)
@@ -130,6 +133,27 @@ class EnvDepsAndEncryptionTests(unittest.TestCase):
                 )
                 self.assertTrue(ok_basic, msg=reason_basic)
                 self.assertTrue(str(info_basic.get("python", "")).startswith("3."))
+
+            # Verify CUDA kernel-error reporting and is_native_python_env detection
+            fake_proc = mock.MagicMock()
+            fake_proc.returncode = 0
+            fake_proc.stdout = '{"python":"3.13.12","torch":"2.12.1+cu130","cuda":false,"cuda_error":"no kernel image"}\n'
+            fake_proc.stderr = ""
+            with mock.patch("core.env._env_python_bin", return_value=Path(sys.executable)), \
+                 mock.patch("core.env.subprocess.run", return_value=fake_proc), \
+                 mock.patch("core.env._has_host_nvidia_gpu", return_value=True):
+                ok_cuda, reason_cuda, _ = _verify_python_env(
+                    real_dir,
+                    require_torch=True,
+                    require_cuda_if_gpu=True,
+                )
+                self.assertFalse(ok_cuda)
+                self.assertIn("no kernel image", reason_cuda)
+
+            with mock.patch.dict(PYTHON_ENVS, {"py313_fn": {"version": "3.13.12", "path": env_dir, "archives": []}}):
+                self.assertTrue(is_native_python_env("Forge-Neo"))
+                (env_dir / ENV_READY_MARKER).write_text('{"mode": "prebuilt"}', encoding="utf-8")
+                self.assertFalse(is_native_python_env("Forge-Neo"))
 
     def test_native_venv_warns_on_version_mismatch_and_tunnel_binary_rejects_truncated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

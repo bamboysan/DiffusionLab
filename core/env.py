@@ -176,7 +176,14 @@ def _verify_python_env(
         "try:\n"
         "    import torch\n"
         "    info['torch'] = getattr(torch, '__version__', 'unknown')\n"
-        "    info['cuda'] = bool(torch.cuda.is_available())\n"
+        "    if torch.cuda.is_available():\n"
+        "        try:\n"
+        "            x = torch.ones([1], device='cuda')\n"
+        "            _ = x.mul(2.0).cpu()\n"
+        "            info['cuda'] = True\n"
+        "        except Exception as cuda_exc:\n"
+        "            info['cuda'] = False\n"
+        "            info['cuda_error'] = str(cuda_exc)\n"
         "except Exception as exc:\n"
         "    info['torch_error'] = str(exc)\n"
         "print(json.dumps(info))\n"
@@ -210,9 +217,10 @@ def _verify_python_env(
         return False, f"PyTorch unavailable ({err})", info
 
     if require_cuda_if_gpu and info.get("torch") and not info.get("cuda") and _has_host_nvidia_gpu():
+        cuda_detail = str(info.get("cuda_error") or "CUDA/driver mismatch")
         return (
             False,
-            f"PyTorch {info.get('torch')} cannot access host NVIDIA GPU (CUDA/driver mismatch)",
+            f"PyTorch {info.get('torch')} cannot run on host NVIDIA GPU ({cuda_detail})",
             info,
         )
 
@@ -228,6 +236,18 @@ def _write_env_ready_marker(env_dir: Path, mode: str, info: dict[str, object]) -
         "cuda": bool(info.get("cuda", False)),
     }
     marker.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def is_native_python_env(ui: str) -> bool:
+    """Return True when the active WebUI runtime was provisioned via host native venv fallback."""
+    marker = get_python_env_dir(ui) / ENV_READY_MARKER
+    if not marker.is_file():
+        return False
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return str(data.get("mode", "")).lower() == "native"
+    except Exception:
+        return False
 
 
 def get_python_executable(ui: str, warn_on_fallback: bool = False) -> str:
@@ -398,6 +418,8 @@ def build_webui_subprocess_env(ui: str, base_env: dict[str, str] | None = None) 
     else:
         env.pop("PYTHONPATH", None)
 
+    # Override Colab/Jupyter inline matplotlib backend so isolated runtimes never require matplotlib_inline
+    env["MPLBACKEND"] = "agg"
     return env
 
 

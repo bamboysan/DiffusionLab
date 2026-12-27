@@ -24,9 +24,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from core.gradio_tunnel import GradioTunnel
+from core.paths import resolve_paths
 from core.tunnel import TunnelManager
 from scripts.launch import (
     _build_tunnel_manager,
+    _ensure_webui_theme_assets,
     _extract_port_override,
     build_launch_command,
     parse_args as parse_launch_args,
@@ -483,3 +485,35 @@ class LaunchAndTunnelTests(unittest.TestCase):
             allowed_paths=allowed,
         )
         self.assertIn(f'--allowed-paths "{Path("/tmp")}" "{Path("/content/drive")}"', sdnext_cmd)
+
+    def test_native_env_launch_strips_default_xformers_and_reseeds_theme(self) -> None:
+        native_neo = build_launch_command(
+            ui="Forge-Neo",
+            python_exe="/tmp/NEO/bin/python3",
+            extra_args="",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7860,
+            native_env=True,
+        )
+        self.assertNotIn("--xformers", native_neo)
+        self.assertIn("--cuda-malloc --cuda-stream", native_neo)
+        self.assertIn("--skip-python-version-check", native_neo)
+
+        explicit_xformers = build_launch_command(
+            ui="Forge-Neo",
+            python_exe="/tmp/NEO/bin/python3",
+            extra_args="--xformers",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7860,
+            native_env=True,
+        )
+        self.assertIn("--xformers", explicit_xformers)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = resolve_paths("Forge-Neo", home=Path(tmp), repo=REPO_ROOT)
+            paths.webui.mkdir(parents=True, exist_ok=True)
+            _ensure_webui_theme_assets(paths)
+            self.assertTrue((paths.webui / "tmp" / "gradio_themes" / "DiffusionLab_minimal.json").is_file())
+            self.assertTrue((paths.webui / "user.css").is_file())

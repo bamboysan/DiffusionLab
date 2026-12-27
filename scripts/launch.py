@@ -36,6 +36,7 @@ from core.env import (
     build_webui_subprocess_env,
     get_python_executable,
     install_tunnel_binaries,
+    is_native_python_env,
 )
 from core.logger import log_error, log_info, log_warn
 from core.paths import ensure_tmp_dirs, get_state_dir, is_kaggle, load_state, resolve_paths
@@ -384,6 +385,23 @@ def _cleanup_stale_webui_process(pid_file: Path) -> None:
         pid_file.unlink(missing_ok=True)
 
 
+def _ensure_webui_theme_assets(paths) -> None:
+    """Ensure local Gradio theme JSON and user.css exist so Gradio never hits HF Hub 404."""
+    spec = WEBUI_REGISTRY[paths.ui]
+    if spec["family"] != "a1111_forge":
+        return
+    shared_dir = REPO_ROOT / "config" / "shared"
+    theme_src = shared_dir / "DiffusionLab_minimal.json"
+    theme_dst = paths.webui / "tmp" / "gradio_themes" / "DiffusionLab_minimal.json"
+    if theme_src.exists() and not theme_dst.exists():
+        theme_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(theme_src, theme_dst)
+    css_src = shared_dir / "user.css"
+    css_dst = paths.webui / "user.css"
+    if css_src.exists() and not css_dst.exists():
+        shutil.copy2(css_src, css_dst)
+
+
 def build_launch_command(
     ui: str,
     python_exe: str,
@@ -392,6 +410,7 @@ def build_launch_command(
     cpu_mode: bool,
     port: int,
     allowed_paths: list[Path] | None = None,
+    native_env: bool = False,
 ) -> str:
     spec = WEBUI_REGISTRY[ui]
     arg_parts: list[str] = []
@@ -400,10 +419,18 @@ def build_launch_command(
         if spec.get("cpu_args"):
             arg_parts.append(spec["cpu_args"])
     elif use_default_args and spec.get("default_args"):
-        arg_parts.append(spec["default_args"])
+        default_str = str(spec["default_args"])
+        if native_env:
+            default_str = re.sub(r"(?<!\S)--xformers(?!\S)", "", default_str)
+            default_str = re.sub(r"\s{2,}", " ", default_str).strip()
+        if default_str:
+            arg_parts.append(default_str)
 
     if spec.get("shared_flags"):
         arg_parts.append(spec["shared_flags"])
+
+    if native_env and ui == "Forge-Neo" and "--skip-python-version-check" not in extra_args:
+        arg_parts.append("--skip-python-version-check")
 
     if extra_args.strip():
         arg_parts.append(extra_args.strip())
@@ -484,6 +511,7 @@ def run_launch(args: argparse.Namespace) -> int:
         restored = restore_webui_settings(paths, prefer_drive=False)
         if linked or restored:
             log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
+    _ensure_webui_theme_assets(paths)
     sync_webui_version_uid(paths.webui, drive_settings_dir=get_settings_drive_dir(paths))
 
     spec = WEBUI_REGISTRY[ui]
@@ -497,8 +525,12 @@ def run_launch(args: argparse.Namespace) -> int:
     webui_env = build_webui_subprocess_env(ui)
     webui_env["PYTHONWARNINGS"] = "ignore"
     webui_env["PYTHONUNBUFFERED"] = "1"
+    webui_env["MPLBACKEND"] = "agg"
     for k, v in spec.get("env_vars", {}).items():
-        webui_env.setdefault(k, str(v))
+        if k == "MPLBACKEND":
+            webui_env[k] = str(v)
+        else:
+            webui_env.setdefault(k, str(v))
 
     if ui in LEGACY_TORCH_LOAD_UIS:
         webui_env.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
@@ -540,6 +572,7 @@ def run_launch(args: argparse.Namespace) -> int:
     if drive_root is not None:
         extra_allowed.append(DRIVE_MOUNT_POINT if DRIVE_MOUNT_POINT.exists() else drive_root)
 
+    native_env = is_native_python_env(ui)
     cmd = build_launch_command(
         ui=ui,
         python_exe=python_exe,
@@ -548,6 +581,7 @@ def run_launch(args: argparse.Namespace) -> int:
         cpu_mode=cpu_mode,
         port=port,
         allowed_paths=extra_allowed,
+        native_env=native_env,
     )
 
     tunnel_mode = (args.tunnel or "auto").strip().lower()
