@@ -564,3 +564,41 @@ def install_tunnel_binaries(repo_dir: Path, bin_dir: Path = Path("/usr/local/bin
 
     if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
         os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
+def patch_installed_extensions(extensions_dir: Path) -> int:
+    """Apply idempotent compatibility fixes to known upstream extension bugs on symlinked Drive models."""
+    if not extensions_dir.is_dir():
+        return 0
+
+    patched = 0
+
+    # Fix gutris1/sd_civitai_extension crash on symlinked models outside WebUI root:
+    # `except ValueError: fullname = path.name` stores a str then calls `fullname.with_suffix('')`.
+    civitai_lib = extensions_dir / "sd_civitai_extension" / "civitai" / "lib.py"
+    if civitai_lib.is_file():
+        try:
+            src = civitai_lib.read_text(encoding="utf-8")
+            old = "except ValueError: fullname = path.name"
+            new = "except ValueError: fullname = Path(path.name)"
+            if old in src:
+                civitai_lib.write_text(src.replace(old, new, 1), encoding="utf-8")
+                patched += 1
+        except OSError:
+            pass
+
+    # Prevent sd-webui-supermerger-forgeneo-anima from downgrading diffusers==0.31.0 and forcing
+    # Forge-Neo to reinstall diffusers==0.37.1 on every startup (~35s wasted per launch).
+    supermerger_install = extensions_dir / "sd-webui-supermerger-forgeneo-anima" / "install.py"
+    if supermerger_install.is_file():
+        try:
+            src = supermerger_install.read_text(encoding="utf-8")
+            old = '"diffusers==0.31.0"'
+            new = '"diffusers>=0.31.0"'
+            if old in src:
+                supermerger_install.write_text(src.replace(old, new, 1), encoding="utf-8")
+                patched += 1
+        except OSError:
+            pass
+
+    return patched

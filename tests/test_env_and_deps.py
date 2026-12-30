@@ -24,13 +24,13 @@ from core.env import (
     install_python_env,
     install_tunnel_binaries,
     is_native_python_env,
+    patch_installed_extensions,
 )
 from core.logger import (
-    _render_card_html,
-    _render_tunnel_card_html,
     format_transfer_progress,
-    render_card,
-    render_tunnel_card,
+    print_summary,
+    print_tunnel_reconnect,
+    print_tunnel_urls,
 )
 from core.paths import save_state
 from core.registry import PYTHON_ENVS, WEBUI_REGISTRY
@@ -271,7 +271,7 @@ class EnvAndDepsTests(unittest.TestCase):
             (Path(tmp) / "sdxl_vae.safetensors.aria2").write_bytes(b"partial")
             self.assertFalse(_is_complete_file(f))
 
-    def test_transfer_progress_and_summary_cards(self) -> None:
+    def test_transfer_progress_colored_text_and_extension_patches(self) -> None:
         line_known = format_transfer_progress(
             "FN-Torch2121-cu130-1.tar.lz4",
             done_bytes=500 * 1024 * 1024,
@@ -291,25 +291,38 @@ class EnvAndDepsTests(unittest.TestCase):
         self.assertIn("200 MB", line_unknown)
         self.assertIn("50.0 MB/s", line_unknown)
 
-        card_html = _render_card_html("Setup complete", [("WebUI", "Forge-Neo <neo>")], "Next step")
-        self.assertIn("Forge-Neo &lt;neo&gt;", card_html)
-        self.assertIn("Next step", card_html)
-
-        tunnel_html = _render_tunnel_card_html(
-            [("Cloudflared", "https://demo.trycloudflare.com", "Primary")],
-            "Public URLs",
-            "Backup note",
-        )
-        self.assertIn('href="https://demo.trycloudflare.com"', tunnel_html)
-        self.assertIn("Open WebUI", tunnel_html)
-
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.assertFalse(render_card("Setup complete", [("WebUI", "Forge-Neo")]))
-            self.assertFalse(render_tunnel_card([("Cloudflared", "https://demo.trycloudflare.com", "Primary")]))
+            print_summary("DiffusionLab Ready", [("WebUI", "Forge-Neo (neo)")])
+            print_tunnel_urls([("Cloudflared", "https://demo.trycloudflare.com", "Primary - long session")])
+            print_tunnel_reconnect("Pinggy", "https://new.free.pinggy.net", note="Reconnected")
         out = buf.getvalue()
-        self.assertIn("Forge-Neo", out)
+        self.assertIn("DiffusionLab Ready", out)
+        self.assertIn("Forge-Neo (neo)", out)
         self.assertIn("https://demo.trycloudflare.com", out)
+        self.assertIn("https://new.free.pinggy.net", out)
+        self.assertNotIn("<div", out)
+        self.assertNotIn("<table", out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ext_dir = Path(tmp) / "extensions"
+            civ_lib = ext_dir / "sd_civitai_extension" / "civitai" / "lib.py"
+            civ_lib.parent.mkdir(parents=True, exist_ok=True)
+            civ_lib.write_text(
+                "try: fullname = path.relative_to(folder_path)\n"
+                "except ValueError: fullname = path.name\n"
+                "return str(fullname.with_suffix(''))\n",
+                encoding="utf-8",
+            )
+            sm_inst = ext_dir / "sd-webui-supermerger-forgeneo-anima" / "install.py"
+            sm_inst.parent.mkdir(parents=True, exist_ok=True)
+            sm_inst.write_text('requirements = [\n"diffusers==0.31.0",\n"scikit-learn"\n]\n', encoding="utf-8")
+
+            self.assertEqual(patch_installed_extensions(ext_dir), 2)
+            self.assertIn("except ValueError: fullname = Path(path.name)", civ_lib.read_text(encoding="utf-8"))
+            self.assertIn('"diffusers>=0.31.0"', sm_inst.read_text(encoding="utf-8"))
+            # Idempotent on second run
+            self.assertEqual(patch_installed_extensions(ext_dir), 0)
 
     def test_stream_extract_missing_tool_fallback_and_doctor_masks_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

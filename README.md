@@ -2,12 +2,10 @@
 
 # DiffusionLab
 
-**Google Colab Launcher & Workbench for Generative AI WebUIs**
+**Cloud Workbench for Generative AI WebUIs**
 
-[![Open in Colab](https://img.shields.io/badge/Google_Colab-Open_Notebook-2563eb?style=for-the-badge&logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
-
+[![Open in Colab](https://img.shields.io/badge/Google_Colab-Open_Notebook-2563eb?style=flat-square&logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
 [![CI](https://img.shields.io/github/actions/workflow/status/bamboysan/DiffusionLab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=111827)](https://github.com/bamboysan/DiffusionLab/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-Google_Colab-1f2937?style=flat-square&labelColor=111827)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
 [![WebUIs](https://img.shields.io/badge/WebUIs-10_Supported-1f2937?style=flat-square&labelColor=111827)](#supported-webuis)
 [![Python](https://img.shields.io/badge/Python-3.10--3.13-1f2937?style=flat-square&labelColor=111827)](https://github.com/bamboysan/DiffusionLab)
 [![Last Commit](https://img.shields.io/github/last-commit/bamboysan/DiffusionLab?style=flat-square&color=1f2937&labelColor=111827)](https://github.com/bamboysan/DiffusionLab/commits/main)
@@ -19,25 +17,24 @@
 
 ## Overview
 
-**DiffusionLab** is a clean Google Colab notebook and runtime manager for installing, downloading models into, and launching 10 open-source Generative AI WebUIs. It is built for long, hassle-free sessions with persistent Google Drive storage, automatic settings backup, self-healing public tunnels, and curated extension lists.
+**DiffusionLab** is a modular Google Colab workbench for installing, managing models in, and launching 10 open-source Generative AI WebUIs. It is built for long, uninterrupted sessions with isolated runtimes, persistent Google Drive sync, self-healing public tunnels, and curated extension lists.
 
 ## Features
 
 - **10 WebUIs in One Notebook:** Switch between Forge-Neo, ComfyUI, ReForge, Forge-Classic, SwarmUI, SD.Next, Fooocus, Forge, A1111, and ReForge-old from a single dropdown.
 - **Fast Isolated Runtimes:** Streams prebuilt PyTorch + CUDA environments with live download progress and automatic native fallback if the Colab GPU driver does not match.
-- **Resilient Public URLs:** `Auto` mode starts **Cloudflared**, **Gradio**, and **Pinggy** together with clickable **Open WebUI** buttons. If one tunnel drops or expires, only that tunnel reconnects while the WebUI stays running.
-- **Persistent Google Drive Storage:** Automatically creates organized Drive folders for every model type, detects manually uploaded files on launch, and backs up WebUI settings every 30 seconds.
-- **Native Colab Form Downloader & Presets:** Paste multiple Civitai (`civitai.com` / `civitai.red`), HuggingFace, GitHub, or Google Drive URLs per category (`URL1, URL2` or `URL | custom.safetensors`) and save reusable presets to `MyDrive/DiffusionLab/downloads.json`.
+- **Resilient Public URLs:** `Auto` mode starts **Cloudflared**, **Gradio**, and **Pinggy** simultaneously with clean colored console links. If one tunnel drops or expires, only that tunnel reconnects while the WebUI stays running.
+- **Flexible Model Downloads & Drive Presets:** Defaults to fast `Local (Session)` storage (or switch `Save_To` to `Google Drive`), accepts comma-separated Civitai (`civitai.com` / `civitai.red`), HuggingFace, GitHub, or direct URLs (optional custom filename via `URL | custom.safetensors`), and saves reusable presets to `MyDrive/DiffusionLab/downloads.json`.
+- **Persistent Google Drive Storage:** Automatically creates organized Drive folders for every model type, detects manually uploaded files on launch, backs up WebUI settings every 30 seconds, and auto-patches known upstream extension bugs on symlinked Drive weights.
 - **Safe Credential Handling:** Reads `CIVITAI_API_KEY` and `HF_TOKEN` directly from **Google Colab Secrets** when form fields are left blank.
 - **Built-in Diagnostics:** Run **Cell 4 -> Doctor (Diagnostics)** anytime to inspect GPU, Python/CUDA status, free disk space, Drive links, and active tunnels.
 
 ## Quick Start
 
-1. Open [DiffusionLab_Colab.ipynb](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb) in Google Colab.
-2. Select a GPU runtime via **Runtime -> Change runtime type -> T4, L4, or A100 GPU**.
-3. Run **Cell 1 (Setup)** — pick your WebUI, keep `Google_Drive` enabled to persist models and settings, and optionally configure Colab Secrets (`CIVITAI_API_KEY` / `HF_TOKEN`).
-4. Run **Cell 2 (Download Models)** — paste model URLs or load your saved `downloads.json` preset from Google Drive.
-5. Run **Cell 3 (Launch)** — click **Open WebUI** on the primary **Cloudflared** or backup **Gradio / Pinggy** URL card.
+1. Open [DiffusionLab_Colab.ipynb](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb) in Google Colab and choose a GPU runtime (`T4`, `L4`, or `A100`).
+2. Run **Cell 1 (Setup)** — pick your WebUI, keep `Google_Drive` enabled to persist models and settings, and optionally configure Colab Secrets (`CIVITAI_API_KEY` / `HF_TOKEN`).
+3. Run **Cell 2 (Download Models)** — paste model URLs (defaults to `Local (Session)`, switch to `Google Drive` to persist) or load your saved `downloads.json` preset.
+4. Run **Cell 3 (Launch)** — open the primary **Cloudflared** or backup **Gradio / Pinggy** URL printed in the cell output.
 
 ## Supported WebUIs
 
@@ -97,11 +94,11 @@ After **Cell 1 (Setup)** finishes, these IPython variables and line magics are a
 - **Models uploaded manually to Google Drive do not show up in the WebUI:**
   Run **Cell 4 -> `Sync Drive Files`** (or restart **Cell 3 (Launch)**), then click the refresh icon next to the model dropdown in the WebUI.
 - **Public tunnel URL disconnects or stops responding:**
-  Click one of the backup URLs (**Gradio** or **Pinggy**) in the tunnel card, or wait a few seconds for the disconnected tunnel to auto-reconnect. You can view currently live URLs anytime via **Cell 4 -> `Show Tunnel URLs`**.
+  Switch to one of the backup URLs (**Gradio** or **Pinggy**), or wait a few seconds for the disconnected tunnel to auto-reconnect. You can view currently live URLs anytime via **Cell 4 -> `Show Tunnel URLs`**.
 - **WebUI exits on startup after an upstream breaking update (for example Forge-Neo `! ALERT !`):**
   DiffusionLab automatically synchronizes `VERSION_UID` in `config.json` and clears incompatible `ui-config.json` files during Setup and Launch. If an old broken setting persists on Google Drive, remove `MyDrive/DiffusionLab/settings/<webui>/ui-config.json` and re-run **Cell 3 (Launch)**.
 - **Running out of Colab disk space or Google Drive quota:**
-  Run **Cell 4 -> `Storage`** to inspect free space, run **Cell 4 -> `Clean Cache`** (or `%clean_cache --hf` to also purge the HuggingFace cache), or set `Save_To = "Local (Session)"` in Cell 2 for temporary checkpoints.
+  Run **Cell 4 -> `Storage`** to inspect free space, run **Cell 4 -> `Clean Cache`** (or `%clean_cache --hf` to also purge the HuggingFace cache), or keep `Save_To = "Local (Session)"` in Cell 2 for temporary checkpoints.
 - **Colab GPU unavailable / slow CPU mode warning:**
   Switch the notebook to a GPU runtime (**Runtime -> Change runtime type -> GPU**). If your Colab free GPU quota is temporarily exhausted, wait for quota reset before launching.
 - **Need to report an issue:**

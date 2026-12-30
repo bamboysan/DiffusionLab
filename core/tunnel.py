@@ -23,7 +23,7 @@ if sys.version_info < (3, 10):
 
 import requests
 
-from core.logger import RESET, YELLOW, render_tunnel_card
+from core.logger import RESET, YELLOW, print_tunnel_reconnect, print_tunnel_urls
 
 StrOrPath = Union[str, Path]
 StrOrPattern = Union[str, re.Pattern]
@@ -199,19 +199,9 @@ class TunnelManager:
         self._persist_urls()
 
         if print_kind == "reconnect" or (announce_reconnect and print_kind == "initial" and prev is not None):
-            if not render_tunnel_card(
-                [(name, url, "Reconnected")],
-                title="Tunnel Reconnected",
-                footer=None,
-            ):
-                pass
+            print_tunnel_reconnect(name, url, note="Reconnected")
         elif print_kind == "initial":
-            if not render_tunnel_card(
-                [(name, url, spec.get("note"))],
-                title="Tunnel Ready",
-                footer=None,
-            ):
-                pass
+            print_tunnel_reconnect(name, url, note=spec.get("note"))
 
         cb = spec.get("callback")
         if cb:
@@ -365,11 +355,12 @@ class TunnelManager:
             collected.sort(key=lambda item: order.get(item[0].lower(), len(order)))
             notes = {t["name"]: t.get("note") for t in self.tunnel_list}
             entries = [(name, url, notes.get(name)) for name, url in collected]
-            render_tunnel_card(
-                entries,
-                title="Public URLs",
-                footer="Switch to any backup URL if one drops; tunnels auto-reconnect in the background.",
+            footer = (
+                "Switch to any backup URL if one drops; tunnels auto-reconnect in the background."
+                if len(self.tunnel_list) > 1
+                else "Tunnel auto-reconnects in the background if disconnected."
             )
+            print_tunnel_urls(entries, title="Public URLs", footer=footer)
 
         active_names = {name for name, _ in collected}
         missing = [t["name"] for t in self.tunnel_list if t["name"] not in active_names]

@@ -116,6 +116,18 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertIn("logo=github", header)
         self.assertIn("logo=huggingface", header)
         self.assertIn("logo=data:image/svg+xml;base64,", header)
+        self.assertIn("style=flat-square", header)
+        self.assertNotIn("for-the-badge", header)
+        self.assertNotIn("Before you start", header)
+        self.assertIn("Diffusion", header)
+        self.assertIn("Lab", header)
+
+        models_cell = "".join(nb["cells"][2]["source"])
+        self.assertIn('Save_To = "Local (Session)" # @param ["Local (Session)", "Google Drive"]', models_cell)
+        self.assertNotIn("# @markdown ---", nb_text)
+        self.assertNotIn("URL1, URL2", nb_text)
+        self.assertEqual(models_cell.count('placeholder:"Civitai / HF / direct URL (comma-separated)"'), 9)
+        self.assertIn('placeholder:"GitHub repo URL (comma-separated)"', models_cell)
 
         self.assertNotIn("model_downloader_ui", nb_text)
         self.assertNotIn("ControlNet_Widget", nb_text)

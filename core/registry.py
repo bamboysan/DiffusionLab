@@ -92,7 +92,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "launch_script": "launch.py",
         "default_args": "--xformers --cuda-malloc --cuda-stream",
         "cpu_args": "--cpu --skip-torch-cuda-test",
-        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --theme dark",
+        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --skip-version-check --theme dark",
         "env_vars": {
             "MPLBACKEND": "agg",
             "IIB_ACCESS_CONTROL": "disable",
@@ -184,7 +184,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "launch_script": "launch.py",
         "default_args": "--xformers --cuda-stream",
         "cpu_args": "--always-cpu --skip-torch-cuda-test",
-        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --theme dark",
+        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --skip-version-check --theme dark",
         "env_vars": {
             "MPLBACKEND": "agg",
             "IIB_ACCESS_CONTROL": "disable",
@@ -231,7 +231,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "launch_script": "launch.py",
         "default_args": "--xformers --cuda-stream --persistent-patches",
         "cpu_args": "--always-cpu --skip-torch-cuda-test",
-        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --theme dark",
+        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --skip-version-check --theme dark",
         "env_vars": {
             "IIB_ACCESS_CONTROL": "disable",
             "IIB_SKIP_OPTIONAL_DEPS": "1",
@@ -390,7 +390,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "launch_script": "launch.py",
         "default_args": "--disable-xformers --opt-sdp-attention --cuda-stream",
         "cpu_args": "--always-cpu --skip-torch-cuda-test",
-        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --theme dark",
+        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --skip-version-check --theme dark",
         "env_vars": {
             "IIB_ACCESS_CONTROL": "disable",
             "IIB_SKIP_OPTIONAL_DEPS": "1",
@@ -443,7 +443,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "launch_script": "launch.py",
         "default_args": "--xformers",
         "cpu_args": "--use-cpu all --precision full --no-half --skip-torch-cuda-test",
-        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --theme dark",
+        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --skip-version-check --theme dark",
         "env_vars": {
             "STABLE_DIFFUSION_REPO": "https://github.com/w-e-w/stablediffusion.git",
             "IIB_ACCESS_CONTROL": "disable",
@@ -483,7 +483,7 @@ WEBUI_REGISTRY: dict[str, dict[str, Any]] = {
         "launch_script": "launch.py",
         "default_args": "--xformers --cuda-stream",
         "cpu_args": "--always-cpu --skip-torch-cuda-test",
-        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --theme dark",
+        "shared_flags": "--enable-insecure-extension-access --disable-console-progressbars --skip-version-check --theme dark",
         "env_vars": {
             "IIB_ACCESS_CONTROL": "disable",
             "IIB_SKIP_OPTIONAL_DEPS": "1",

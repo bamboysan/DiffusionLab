@@ -84,6 +84,8 @@ class LaunchAndTunnelTests(unittest.TestCase):
         self.assertFalse(should_emit_console_line("20%|##        | 4/20 [00:01<00:08, 2.00it/s]\n", state, now=10.4))
         self.assertTrue(should_emit_console_line("50%|#####     | 10/20 [00:02<00:05, 2.00it/s]\n", state, now=12.0))
         self.assertTrue(should_emit_console_line("100%|##########| 20/20 [00:03<00:00, 6.00it/s]\n", state, now=12.1))
+        # Back-to-back duplicate tqdm 100% summary line is suppressed
+        self.assertFalse(should_emit_console_line("100%|##########| 20/20 [00:03<00:00, 5.98it/s]\n", state, now=12.2))
 
         # Consecutive identical lines are capped at 3 until a new message arrives
         for idx in range(1, 6):
@@ -152,6 +154,10 @@ class LaunchAndTunnelTests(unittest.TestCase):
                 self.assertIsNone(_build_tunnel_manager(7860, "zrok", ""))
                 self.assertIsNone(_build_tunnel_manager(7860, "none", ""))
                 self.assertIsNotNone(_build_tunnel_manager(7860, "auto", ""))
+                pinggy_only = _build_tunnel_manager(7860, "pinggy", "")
+                self.assertIsNotNone(pinggy_only)
+                assert pinggy_only is not None
+                self.assertEqual(pinggy_only.tunnel_list[0]["note"], "Auto-renews")
 
     def test_pinggy_and_ngrok_modern_url_regexes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

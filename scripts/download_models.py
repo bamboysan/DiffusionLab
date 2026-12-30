@@ -176,7 +176,7 @@ def execute_batch(
     drive_root: Path | None = None,
 ) -> tuple[int, int]:
     """Execute download/preset workflow from a structured Colab form payload."""
-    save_to = str(payload.get("save_to", "Google Drive")).strip().lower()
+    save_to = str(payload.get("save_to", "Local (Session)")).strip().lower()
     mode = _normalize_preset_mode(str(payload.get("preset_mode", "Download Only")))
     drive_available = drive_root is not None and drive_root.exists()
     wants_drive = "drive" in save_to

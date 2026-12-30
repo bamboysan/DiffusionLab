@@ -8,9 +8,9 @@ Thank you for contributing to **DiffusionLab**. This document outlines the codeb
 DiffusionLab/
 ├── core/
 │   ├── registry.py        # 10-WebUI registry, Python runtimes, default assets
-│   ├── logger.py          # ANSI console logging, transfer progress, Colab HTML cards
+│   ├── logger.py          # ANSI console logging, transfer progress & colored summaries
 │   ├── paths.py           # Colab detection, Colab Secrets, session state & paths
-│   ├── env.py             # System tools, isolated Python runtimes, .NET, tunnel binaries
+│   ├── env.py             # System tools, isolated Python runtimes, extension patches, tunnels
 │   ├── downloader.py      # Civitai (.com/.red), HF, GDrive, GitHub, aria2c/curl
 │   ├── tunnel.py          # Self-healing multi-tunnel watchdog with health probing
 │   ├── gradio_tunnel.py   # Standalone Gradio FRP tunnel runner

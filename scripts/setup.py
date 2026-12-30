@@ -34,8 +34,9 @@ from core.env import (
     install_dotnet_for_swarm,
     install_python_env,
     install_tunnel_binaries,
+    patch_installed_extensions,
 )
-from core.logger import log_error, log_info, log_step, log_warn, render_card
+from core.logger import log_error, log_info, log_step, log_warn, print_summary
 from core.paths import (
     WorkspacePaths,
     ensure_tmp_dirs,
@@ -136,6 +137,7 @@ def _install_extensions(paths: WorkspacePaths) -> None:
         if manifest.exists():
             log_info(f"Installing {paths.ui} extensions")
             clone_repo(manifest, cwd=paths.extensions)
+    patch_installed_extensions(paths.extensions)
 
 
 def _is_complete_file(path: Path, min_bytes: int = 1024) -> bool:
@@ -364,10 +366,9 @@ def run_setup(args: argparse.Namespace) -> int:
         )
     else:
         summary_rows.append(("Google Drive", "Disabled"))
-    render_card(
-        "Setup complete",
+    print_summary(
+        f"{PROJECT_NAME} Ready",
         summary_rows,
-        footer="Next: optionally run 2. Download Models, then run 3. Launch.",
     )
     return 0
 

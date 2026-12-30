@@ -37,6 +37,7 @@ from core.env import (
     get_python_executable,
     install_tunnel_binaries,
     is_native_python_env,
+    patch_installed_extensions,
 )
 from core.logger import log_error, log_info, log_warn
 from core.paths import ensure_tmp_dirs, get_state_dir, load_state, resolve_paths
@@ -60,7 +61,13 @@ def should_emit_console_line(
         return True
 
     ts = time.monotonic() if now is None else now
-    if PROGRESS_LINE_RE.search(stripped) and "100%" not in stripped:
+    if PROGRESS_LINE_RE.search(stripped):
+        if "100%" in stripped:
+            last_done_ts = float(state.get("last_100_ts", -999.0))
+            if (ts - last_done_ts) < progress_interval:
+                return False
+            state["last_100_ts"] = ts
+            return True
         last_prog = float(state.get("last_progress_ts", -999.0))
         if (ts - last_prog) < progress_interval:
             return False
@@ -233,6 +240,14 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
         ),
     }
 
+    standalone_notes = {
+        "cloudflared": "Long session",
+        "gradio": "Long session",
+        "pinggy": "Auto-renews",
+        "ngrok": "Authenticated",
+        "zrok": "Authenticated",
+    }
+
     if selected == "auto":
         for key in ("cloudflared", "gradio", "pinggy"):
             cmd, name, pattern, note = commands[key]
@@ -242,20 +257,20 @@ def _build_tunnel_manager(port: int, mode: str, token: str) -> TunnelManager | N
     if selected == "ngrok":
         if not _configure_ngrok(token):
             return None
-        cmd, name, pattern, note = commands["ngrok"]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
+        cmd, name, pattern, _ = commands["ngrok"]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=standalone_notes["ngrok"])
         return manager
 
     if selected in ("zrok", "zrok2"):
         if not _configure_zrok(token):
             return None
-        cmd, name, pattern, note = commands["zrok"]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
+        cmd, name, pattern, _ = commands["zrok"]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=standalone_notes["zrok"])
         return manager
 
     if selected in commands:
-        cmd, name, pattern, note = commands[selected]
-        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=note)
+        cmd, name, pattern, _ = commands[selected]
+        manager.add_tunnel(command=cmd, name=name, pattern=pattern, note=standalone_notes.get(selected))
         return manager
 
     log_warn(f"Unknown tunnel '{mode}'; falling back to auto.")
@@ -510,6 +525,7 @@ def run_launch(args: argparse.Namespace) -> int:
         if linked or restored:
             log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
     _ensure_webui_theme_assets(paths)
+    patch_installed_extensions(paths.extensions)
     sync_webui_version_uid(paths.webui, drive_settings_dir=get_settings_drive_dir(paths))
 
     spec = WEBUI_REGISTRY[ui]
