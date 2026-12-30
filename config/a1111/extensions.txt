@@ -7,7 +7,6 @@ https://github.com/hako-mikan/sd-webui-regional-prompter
 https://github.com/zanllp/infinite-image-browsing
 https://github.com/DominikDoom/a1111-sd-webui-tagcomplete
 https://github.com/Coyote-A/ultimate-upscale-for-automatic1111
-https://github.com/IDEA-Research/DWPose
 https://github.com/Haoming02/sd-webui-prompt-format
 https://github.com/Haoming02/sd-webui-resource-monitor
 https://github.com/gutris1/sd-hub

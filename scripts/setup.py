@@ -23,6 +23,7 @@ from core.downloader import (
 )
 from core.drive import (
     DRIVE_MODEL_FOLDERS,
+    ensure_webui_config_defaults,
     ensure_webui_model_bridges,
     refresh_drive_links,
     sync_google_drive,
@@ -121,6 +122,7 @@ def _apply_webui_configs(paths: WorkspacePaths) -> None:
             elif spec.get("use_shared_config", True) and shared_config.exists():
                 shutil.copy2(shared_config, target_config)
         sync_webui_version_uid(paths.webui)
+        ensure_webui_config_defaults(paths)
 
 
 def _install_extensions(paths: WorkspacePaths) -> None:
@@ -147,14 +149,15 @@ def _is_complete_file(path: Path, min_bytes: int = 1024) -> bool:
 
 
 def _install_upscalers(paths: WorkspacePaths, drive_root: Path | None = None) -> None:
-    log_info("Checking base upscalers")
+    log_info("Checking base upscalers (ESRGAN / UltraSharp V2 / DAT2 / SPAN)")
     target = (drive_root / "upscalers") if drive_root is not None else paths.upscalers
     target.mkdir(parents=True, exist_ok=True)
-    for url in BASE_UPSCALERS:
-        filename = Path(url).name
+    for filename, urls in BASE_UPSCALERS:
         if _is_complete_file(target / filename) or _is_complete_file(paths.upscalers / filename):
             continue
-        download_url(url, dest_dir=target, filename=filename)
+        for url in urls:
+            if download_url(url, dest_dir=target, filename=filename):
+                break
 
 
 def _install_default_vae(paths: WorkspacePaths, drive_root: Path | None = None) -> None:

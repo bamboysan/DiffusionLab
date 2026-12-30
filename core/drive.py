@@ -179,6 +179,37 @@ def sync_webui_version_uid(webui_dir: Path, drive_settings_dir: Path | None = No
         return False
 
 
+def ensure_webui_config_defaults(
+    paths: WorkspacePaths,
+    drive_settings_dir: Path | None = None,
+) -> bool:
+    """Seed recommended WebUI defaults (e.g. 8 ADetailer tabs) into config.json if not yet set."""
+    spec = WEBUI_REGISTRY[paths.ui]
+    if spec["family"] != "a1111_forge":
+        return False
+    config_file = paths.webui / "config.json"
+    if not config_file.is_file():
+        return False
+    try:
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        changed = False
+        if "ad_max_models" not in data:
+            data["ad_max_models"] = 8
+            changed = True
+        if not changed:
+            return False
+        tmp_cfg = config_file.with_name(f".{config_file.name}.tmp")
+        tmp_cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(tmp_cfg, config_file)
+        if drive_settings_dir is not None and drive_settings_dir.is_dir():
+            _atomic_copy(config_file, drive_settings_dir / "config.json")
+        return True
+    except Exception:
+        return False
+
+
 def _merge_dir_no_overwrite(src_dir: Path, dst_dir: Path) -> None:
     """Recursively copy files from src_dir into dst_dir without overwriting existing destination files."""
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -482,6 +513,7 @@ def restore_webui_settings(
             synced += 1
 
     sync_webui_version_uid(paths.webui, drive_settings_dir=settings_dir)
+    ensure_webui_config_defaults(paths, drive_settings_dir=settings_dir)
     return synced
 
 

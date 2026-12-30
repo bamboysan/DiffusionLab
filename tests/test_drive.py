@@ -20,6 +20,7 @@ from core.drive import (
     SettingsSyncWatcher,
     _merge_dir_no_overwrite,
     backup_webui_settings,
+    ensure_webui_config_defaults,
     get_drive_root,
     is_segmentation_detector_name,
     refresh_drive_links,
@@ -288,6 +289,7 @@ class DriveAndCacheTests(unittest.TestCase):
     def test_forge_neo_version_uid_config_and_auto_migration(self) -> None:
         neo_cfg = json.loads((REPO_ROOT / "config" / "forge-neo" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(neo_cfg.get("VERSION_UID"), "PRESET+TORCH215")
+        self.assertEqual(neo_cfg.get("ad_max_models"), 8)
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -312,9 +314,19 @@ class DriveAndCacheTests(unittest.TestCase):
             migrated = json.loads((paths.webui / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(migrated["VERSION_UID"], "PRESET+TORCH215")
             self.assertEqual(migrated["sd_vae"], "sdxl_vae.safetensors")
+            self.assertEqual(migrated["ad_max_models"], 8)
             self.assertFalse((paths.webui / "ui-config.json").exists())
             self.assertFalse((drive_settings / "ui-config.json").exists())
             self.assertFalse(sync_webui_version_uid(paths.webui))
+
+            # Explicit user override for ad_max_models is respected
+            migrated["ad_max_models"] = 6
+            (paths.webui / "config.json").write_text(json.dumps(migrated), encoding="utf-8")
+            self.assertFalse(ensure_webui_config_defaults(paths, drive_settings_dir=drive_settings))
+            self.assertEqual(
+                json.loads((paths.webui / "config.json").read_text(encoding="utf-8")).get("ad_max_models"),
+                6,
+            )
 
     def test_comfyui_ultralytics_bbox_segm_and_sdnext_reforge_swarm_drive_paths(self) -> None:
         self.assertTrue(is_segmentation_detector_name("person_yolov8m-seg.pt"))

@@ -1,10 +1,10 @@
 <div align="center">
 
-# DiffusionLab
+<img alt="DiffusionLab" width="380" src="assets/header.svg"/>
 
 **Cloud Workbench for Generative AI WebUIs**
 
-[![Open in Colab](https://img.shields.io/badge/Google_Colab-Open_Notebook-2563eb?style=flat-square&logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
+[![Open in Colab](https://img.shields.io/badge/Google_Colab-Open_Notebook-f97316?style=flat-square&logo=googlecolab&logoColor=white)](https://colab.research.google.com/github/bamboysan/DiffusionLab/blob/main/notebook/DiffusionLab_Colab.ipynb)
 [![CI](https://img.shields.io/github/actions/workflow/status/bamboysan/DiffusionLab/ci.yml?branch=main&style=flat-square&label=CI&labelColor=111827)](https://github.com/bamboysan/DiffusionLab/actions/workflows/ci.yml)
 [![WebUIs](https://img.shields.io/badge/WebUIs-10_Supported-1f2937?style=flat-square&labelColor=111827)](#supported-webuis)
 [![Python](https://img.shields.io/badge/Python-3.10--3.13-1f2937?style=flat-square&labelColor=111827)](https://github.com/bamboysan/DiffusionLab)
@@ -17,16 +17,17 @@
 
 ## Overview
 
-**DiffusionLab** is a modular Google Colab workbench for installing, managing models in, and launching 10 open-source Generative AI WebUIs. It is built for long, uninterrupted sessions with isolated runtimes, persistent Google Drive sync, self-healing public tunnels, and curated extension lists.
+**DiffusionLab** is a modular, self-contained Google Colab workbench for installing, managing models in, and launching 10 open-source Generative AI WebUIs. It provisions isolated Python + official PyTorch CUDA runtimes directly via `uv` with zero dependency on third-party prebuilt runtime mirrors.
 
 ## Features
 
 - **10 WebUIs in One Notebook:** Switch between Forge-Neo, ComfyUI, ReForge, Forge-Classic, SwarmUI, SD.Next, Fooocus, Forge, A1111, and ReForge-old from a single dropdown.
-- **Fast Isolated Runtimes:** Streams prebuilt PyTorch + CUDA environments with live download progress and automatic native fallback if the Colab GPU driver does not match.
+- **Self-Contained Official Runtimes (`uv` + PyTorch):** Automatically provisions the exact Python version per WebUI (`3.10`–`3.13`) via `uv` managed Python and installs official PyTorch CUDA wheels matching the Colab GPU driver (`cu130` / `cu128` / `cu126` / `cu124`), with automatic native venv fallback and optional `DIFFUSIONLAB_TORCH_INDEX_URL` / `DIFFUSIONLAB_ENV_MIRROR` overrides.
+- **Curated Official Upscalers (ESRGAN, UltraSharp V2, DAT2, SPAN):** Installs 8 verified upscalers directly from original community repositories (`4x-UltraSharp`, `4x-UltraSharpV2`, `4x-AnimeSharp`, `4x_NMKD-Superscale-SP`, `4x_foolhardy_Remacri`, `RealESRGAN_x4plus_anime_6B`, `4xNomos2_hq_dat2` DAT2, and `4x-ClearRealityV1`).
+- **Forge-Neo Ready Out of the Box:** Pre-configured with **8 ADetailer tabs** (`ad_max_models: 8`), automatic `VERSION_UID` migration, `--skip-version-check`, and automatic patches for symlinked Drive weights in `sd_civitai_extension` and `diffusers` version pins.
 - **Resilient Public URLs:** `Auto` mode starts **Cloudflared**, **Gradio**, and **Pinggy** simultaneously with clean colored console links. If one tunnel drops or expires, only that tunnel reconnects while the WebUI stays running.
 - **Flexible Model Downloads & Drive Presets:** Defaults to fast `Local (Session)` storage (or switch `Save_To` to `Google Drive`), accepts comma-separated Civitai (`civitai.com` / `civitai.red`), HuggingFace, GitHub, or direct URLs (optional custom filename via `URL | custom.safetensors`), and saves reusable presets to `MyDrive/DiffusionLab/downloads.json`.
-- **Persistent Google Drive Storage:** Automatically creates organized Drive folders for every model type, detects manually uploaded files on launch, backs up WebUI settings every 30 seconds, and auto-patches known upstream extension bugs on symlinked Drive weights.
-- **Safe Credential Handling:** Reads `CIVITAI_API_KEY` and `HF_TOKEN` directly from **Google Colab Secrets** when form fields are left blank.
+- **Persistent Google Drive Storage & Colab Secrets:** Provisions organized Drive folders for every model type, detects manually uploaded files on launch, backs up WebUI settings every 30 seconds, and reads `CIVITAI_API_KEY` / `HF_TOKEN` from Google Colab Secrets automatically.
 - **Built-in Diagnostics:** Run **Cell 4 -> Doctor (Diagnostics)** anytime to inspect GPU, Python/CUDA status, free disk space, Drive links, and active tunnels.
 
 ## Quick Start
@@ -63,7 +64,7 @@ MyDrive/DiffusionLab/
 ├── text_encoders/     # Text encoders (CLIP / T5 / Qwen)
 ├── controlnet/        # ControlNet & IP-Adapter models
 ├── adetailer/         # ADetailer / YOLO detector weights
-├── upscalers/         # ESRGAN / upscaler weights (includes base upscalers)
+├── upscalers/         # ESRGAN / UltraSharp V2 / DAT2 / SPAN upscalers
 ├── embeddings/        # Textual inversion embeddings
 ├── unet/              # UNET weights
 ├── diffusion_models/  # Diffusion model weights
@@ -97,26 +98,27 @@ After **Cell 1 (Setup)** finishes, these IPython variables and line magics are a
   Switch to one of the backup URLs (**Gradio** or **Pinggy**), or wait a few seconds for the disconnected tunnel to auto-reconnect. You can view currently live URLs anytime via **Cell 4 -> `Show Tunnel URLs`**.
 - **WebUI exits on startup after an upstream breaking update (for example Forge-Neo `! ALERT !`):**
   DiffusionLab automatically synchronizes `VERSION_UID` in `config.json` and clears incompatible `ui-config.json` files during Setup and Launch. If an old broken setting persists on Google Drive, remove `MyDrive/DiffusionLab/settings/<webui>/ui-config.json` and re-run **Cell 3 (Launch)**.
+- **Existing Forge-Neo Drive config still shows 4 ADetailer tabs:**
+  Fresh configs automatically default to **8 tabs** (`ad_max_models: 8`). If your existing Drive `config.json` already saved `4`, change **Settings -> ADetailer -> Max Tabs** to `8` and click Apply Settings.
 - **Running out of Colab disk space or Google Drive quota:**
   Run **Cell 4 -> `Storage`** to inspect free space, run **Cell 4 -> `Clean Cache`** (or `%clean_cache --hf` to also purge the HuggingFace cache), or keep `Save_To = "Local (Session)"` in Cell 2 for temporary checkpoints.
-- **Colab GPU unavailable / slow CPU mode warning:**
-  Switch the notebook to a GPU runtime (**Runtime -> Change runtime type -> GPU**). If your Colab free GPU quota is temporarily exhausted, wait for quota reset before launching.
 - **Need to report an issue:**
   Run **Cell 4 -> `Doctor (Diagnostics)`** and paste the output into a [GitHub Bug Report](https://github.com/bamboysan/DiffusionLab/issues/new/choose).
 
 ## Credits & Acknowledgments
 
-DiffusionLab was originally inspired by [gutris1/segsmaker](https://github.com/gutris1/segsmaker) (MIT License, Copyright (c) 2024 gutris1), which also hosts the prebuilt Python/PyTorch runtime archives and curated extension ecosystem.
+DiffusionLab was originally inspired by [gutris1/segsmaker](https://github.com/gutris1/segsmaker) (MIT License, Copyright (c) 2024 gutris1) and uses several community extensions maintained by gutris1.
 
-All supported WebUIs and tunnel tools belong to their respective upstream authors and communities:
+All supported WebUIs, runtimes, upscalers, and tunnel tools belong to their respective upstream authors and communities:
 
-- [Haoming02/sd-webui-forge-classic](https://github.com/Haoming02/sd-webui-forge-classic) (Forge-Neo & Forge-Classic)
+- [Haoming02/sd-webui-forge-classic](https://github.com/Haoming02/sd-webui-forge-classic) (Forge-Neo & Forge-Classic) & [Haoming02/ADetailer-Neo](https://github.com/Haoming02/ADetailer-Neo)
 - [Comfy-Org/ComfyUI](https://github.com/Comfy-Org/ComfyUI)
 - [Panchovix/stable-diffusion-webui-reForge](https://github.com/Panchovix/stable-diffusion-webui-reForge)
 - [mcmonkeyprojects/SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI)
 - [vladmandic/sdnext](https://github.com/vladmandic/sdnext)
 - [lllyasviel/Fooocus](https://github.com/lllyasviel/Fooocus) and [lllyasviel/stable-diffusion-webui-forge](https://github.com/lllyasviel/stable-diffusion-webui-forge)
 - [AUTOMATIC1111/stable-diffusion-webui](https://github.com/AUTOMATIC1111/stable-diffusion-webui)
+- [PyTorch](https://pytorch.org), [Astral uv](https://github.com/astral-sh/uv), [Kim2091](https://huggingface.co/Kim2091), [Phips](https://huggingface.co/Phips), [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
 - [Cloudflare Tunnel](https://github.com/cloudflare/cloudflared), [Gradio](https://github.com/gradio-app/gradio), [Pinggy](https://pinggy.io), [Ngrok](https://ngrok.com), and [zrok](https://github.com/openziti/zrok)
 
 ## Contributing

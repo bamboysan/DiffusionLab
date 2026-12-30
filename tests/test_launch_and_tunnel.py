@@ -518,6 +518,19 @@ class LaunchAndTunnelTests(unittest.TestCase):
         )
         self.assertIn("--xformers", explicit_xformers)
 
+        uv_no_xformers = build_launch_command(
+            ui="Forge-Neo",
+            python_exe="/tmp/NEO/bin/python3",
+            extra_args="",
+            use_default_args=True,
+            cpu_mode=False,
+            port=7860,
+            native_env=False,
+            has_xformers=False,
+        )
+        self.assertNotIn("--xformers", uv_no_xformers)
+        self.assertNotIn("--skip-python-version-check", uv_no_xformers)
+
         with tempfile.TemporaryDirectory() as tmp:
             paths = resolve_paths("Forge-Neo", home=Path(tmp), repo=REPO_ROOT)
             paths.webui.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,5 @@
 {
+  "ad_max_models": 8,
   "gradio_theme": "DiffusionLab/minimal",
   "gradio_themes_cache": true,
   "lora_preferred_name": "Filename",

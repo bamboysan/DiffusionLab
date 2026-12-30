@@ -103,6 +103,23 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertNotIn("github/stars/", readme_text)
         self.assertTrue((REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").is_file())
 
+        # Zero third-party gutris1/webui runtime or upscaler URL dependencies
+        for py in (*REPO_ROOT.glob("core/**/*.py"), *REPO_ROOT.glob("scripts/*.py")):
+            self.assertNotIn(
+                "huggingface.co/gutris1/webui",
+                py.read_text(encoding="utf-8"),
+                msg=f"Found gutris1/webui dependency in {py.relative_to(REPO_ROOT)}",
+            )
+
+        # Verify DAT2 upscaler is included and non-extension DWPose is removed
+        from core.registry import BASE_UPSCALERS
+
+        upscaler_names = {name for name, _ in BASE_UPSCALERS}
+        self.assertIn("4xNomos2_hq_dat2.safetensors", upscaler_names)
+        self.assertIn("4x-UltraSharpV2.pth", upscaler_names)
+        for ext_file in REPO_ROOT.glob("config/*/extensions.txt"):
+            self.assertNotIn("IDEA-Research/DWPose", ext_file.read_text(encoding="utf-8"))
+
     def test_notebook_header_logos_and_native_forms(self) -> None:
         nb_path = REPO_ROOT / "notebook" / "DiffusionLab_Colab.ipynb"
         nb_text = nb_path.read_text(encoding="utf-8")
@@ -119,10 +136,10 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertIn("style=flat-square", header)
         self.assertNotIn("for-the-badge", header)
         self.assertNotIn("Before you start", header)
-        self.assertIn("Diffusion", header)
-        self.assertIn("Lab", header)
-        self.assertIn("<font size=\"7\" color=", header)
-        self.assertNotIn("style=\"", header)
+        self.assertIn('<div align="center">', header)
+        self.assertIn("assets/header.svg", header)
+        self.assertNotIn('style="', header)
+        self.assertTrue((REPO_ROOT / "assets" / "header.svg").is_file())
 
         models_cell = "".join(nb["cells"][2]["source"])
         self.assertIn('Save_To = "Local (Session)" # @param ["Local (Session)", "Google Drive"]', models_cell)

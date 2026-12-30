@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -15,7 +16,7 @@ import requests
 
 from core.downloader import download_url
 from core.logger import CLEAR_LINE, format_transfer_progress, log_error, log_info, log_ok, log_warn
-from core.registry import PYTHON_ENVS, TMP_DIR, TUNNEL_BINARIES, WEBUI_REGISTRY
+from core.registry import PYTORCH_WHEEL_INDEX_BASE, PYTHON_ENVS, TMP_DIR, TUNNEL_BINARIES, WEBUI_REGISTRY
 
 ENV_READY_MARKER = ".diffusionlab-env-ready"
 STREAM_CHUNK_BYTES = 1024 * 1024
@@ -212,6 +213,51 @@ def has_host_nvidia_gpu() -> bool:
     return _has_host_nvidia_gpu()
 
 
+def detect_cuda_version() -> tuple[int, int] | None:
+    """Parse maximum supported CUDA version (major, minor) from nvidia-smi output."""
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    match = re.search(r"CUDA Version:\s*(\d+)\.(\d+)", proc.stdout)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def resolve_pytorch_index_url(cuda_version: tuple[int, int] | None = None) -> tuple[str, str]:
+    """Select the best matching official PyTorch wheel index for the detected CUDA driver."""
+    override = os.environ.get("DIFFUSIONLAB_TORCH_INDEX_URL", "").strip().rstrip("/")
+    if override:
+        tag = override.rsplit("/", 1)[-1] or "custom"
+        return tag, override
+
+    ver = cuda_version if cuda_version is not None else detect_cuda_version()
+    if ver is None:
+        if _has_host_nvidia_gpu():
+            return "cu128", f"{PYTORCH_WHEEL_INDEX_BASE}/cu128"
+        return "cpu", f"{PYTORCH_WHEEL_INDEX_BASE}/cpu"
+    if ver >= (13, 0):
+        return "cu130", f"{PYTORCH_WHEEL_INDEX_BASE}/cu130"
+    if ver >= (12, 8):
+        return "cu128", f"{PYTORCH_WHEEL_INDEX_BASE}/cu128"
+    if ver >= (12, 6):
+        return "cu126", f"{PYTORCH_WHEEL_INDEX_BASE}/cu126"
+    if ver >= (12, 4):
+        return "cu124", f"{PYTORCH_WHEEL_INDEX_BASE}/cu124"
+    return "cu121", f"{PYTORCH_WHEEL_INDEX_BASE}/cu121"
+
+
 def _verify_python_env(
     env_dir: Path,
     require_torch: bool = False,
@@ -223,11 +269,12 @@ def _verify_python_env(
         return False, "python binary missing", {}
 
     probe_script = (
-        "import json, sys\n"
-        "info = {'python': sys.version.split()[0], 'torch': None, 'cuda': False}\n"
+        "import importlib.util, json, sys\n"
+        "info = {'python': sys.version.split()[0], 'torch': None, 'cuda': False, 'has_xformers': False}\n"
         "try:\n"
         "    import torch\n"
         "    info['torch'] = getattr(torch, '__version__', 'unknown')\n"
+        "    info['has_xformers'] = importlib.util.find_spec('xformers') is not None\n"
         "    if torch.cuda.is_available():\n"
         "        try:\n"
         "            x = torch.ones([1], device='cuda')\n"
@@ -286,6 +333,7 @@ def _write_env_ready_marker(env_dir: Path, mode: str, info: dict[str, object]) -
         "python": info.get("python"),
         "torch": info.get("torch"),
         "cuda": bool(info.get("cuda", False)),
+        "has_xformers": bool(info.get("has_xformers", False)),
     }
     marker.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -298,6 +346,20 @@ def is_native_python_env(ui: str) -> bool:
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
         return str(data.get("mode", "")).lower() == "native"
+    except Exception:
+        return False
+
+
+def env_has_xformers(ui: str) -> bool:
+    """Return True when the provisioned WebUI runtime has xFormers installed and verified."""
+    marker = get_python_env_dir(ui) / ENV_READY_MARKER
+    if not marker.is_file():
+        return False
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        if "has_xformers" in data:
+            return bool(data["has_xformers"])
+        return str(data.get("mode", "")).lower() == "prebuilt"
     except Exception:
         return False
 
@@ -348,8 +410,87 @@ def _install_native_venv(env_dir: Path, target_version: str | None = None) -> bo
     return True
 
 
+def _install_uv_managed_env(
+    ui: str,
+    env_dir: Path,
+    target_version: str,
+    torch_packages: tuple[str, ...] = ("torch", "torchvision", "torchaudio"),
+) -> tuple[bool, dict[str, object]]:
+    """Provision an isolated Python + official PyTorch runtime using uv (zero third-party archive mirrors)."""
+    if shutil.which("uv") is None:
+        return False, {}
+
+    if env_dir.exists():
+        shutil.rmtree(env_dir, ignore_errors=True)
+
+    log_info(f"Creating isolated Python {target_version} environment via uv ({env_dir})")
+    venv_proc = subprocess.run(
+        ["uv", "venv", "--python", target_version, "--managed-python", "--seed", str(env_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if venv_proc.returncode != 0:
+        detail = (venv_proc.stderr or venv_proc.stdout or "").strip().splitlines()
+        log_warn(f"uv venv creation failed ({detail[-1] if detail else venv_proc.returncode}).")
+        shutil.rmtree(env_dir, ignore_errors=True)
+        return False, {}
+
+    py_bin = _env_python_bin(env_dir)
+    cuda_tag, index_url = resolve_pytorch_index_url()
+    log_info(f"Installing official PyTorch ({cuda_tag}) from {index_url}...")
+    install_cmd = [
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        str(py_bin),
+        "--index-url",
+        index_url,
+        "--extra-index-url",
+        "https://pypi.org/simple",
+        *torch_packages,
+    ]
+    pip_proc = subprocess.run(install_cmd, check=False)
+    if pip_proc.returncode != 0:
+        log_warn(f"Official PyTorch ({cuda_tag}) installation via uv failed.")
+        shutil.rmtree(env_dir, ignore_errors=True)
+        return False, {}
+
+    wants_xformers = "--xformers" in str(WEBUI_REGISTRY[ui].get("default_args", ""))
+    if wants_xformers and cuda_tag != "cpu":
+        log_info(f"Checking xFormers wheel ({cuda_tag})...")
+        xf_proc = subprocess.run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--python",
+                str(py_bin),
+                "--no-deps",
+                "--index-url",
+                index_url,
+                "xformers",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if xf_proc.returncode != 0:
+            log_info("No matching xFormers wheel for this CUDA/PyTorch build; WebUI will use native PyTorch SDPA.")
+
+    ok, reason, info = _verify_python_env(env_dir, require_torch=True, require_cuda_if_gpu=True)
+    if not ok:
+        log_warn(f"Managed uv runtime check failed ({reason}).")
+        shutil.rmtree(env_dir, ignore_errors=True)
+        return False, {}
+
+    _write_env_ready_marker(env_dir, mode="uv", info=info)
+    return True, info
+
+
 def install_python_env(ui: str, native_fallback: bool = False) -> bool:
-    """Install prebuilt Python + PyTorch + CUDA environment with automatic native fallback."""
+    """Install isolated Python + official PyTorch environment (with optional custom mirror & native fallback)."""
     env_key = WEBUI_REGISTRY[ui]["python_env"]
     spec = PYTHON_ENVS[env_key]
     env_dir: Path = Path(spec["path"])
@@ -380,42 +521,53 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
     log_info(f"Installing Python {version} runtime for {ui}")
     _cleanup_unused_python_envs(env_dir)
     TMP_DIR.mkdir(parents=True, exist_ok=True)
-    work_dir = Path("/tmp/.diffusionlab-dl")
 
-    extracted_ok = True
-    for archive_url in spec["archives"]:
-        if _stream_extract_lz4_tar(archive_url, TMP_DIR):
-            continue
-        work_dir.mkdir(parents=True, exist_ok=True)
-        archive_name = Path(archive_url).name
-        archive_path = work_dir / archive_name
-        if not download_url(archive_url, dest_dir=work_dir, filename=archive_name):
-            extracted_ok = False
-            break
-        ok = _extract_lz4_tar(archive_path, TMP_DIR)
-        archive_path.unlink(missing_ok=True)
-        if not ok:
-            extracted_ok = False
-            break
+    custom_mirror = os.environ.get("DIFFUSIONLAB_ENV_MIRROR", "").strip().rstrip("/")
+    raw_archives: list[str] = list(spec.get("archives") or [])
+    if custom_mirror and raw_archives:
+        archives = [
+            url if url.startswith(("http://", "https://")) else f"{custom_mirror}/{url.lstrip('/')}"
+            for url in raw_archives
+        ]
+    else:
+        archives = [url for url in raw_archives if url.startswith(("http://", "https://"))]
 
-    if work_dir.exists():
-        shutil.rmtree(work_dir, ignore_errors=True)
+    runtime_ready = False
+    if archives:
+        work_dir = Path("/tmp/.diffusionlab-dl")
+        extracted_ok = True
+        for archive_url in archives:
+            if _stream_extract_lz4_tar(archive_url, TMP_DIR):
+                continue
+            work_dir.mkdir(parents=True, exist_ok=True)
+            archive_name = Path(archive_url).name
+            archive_path = work_dir / archive_name
+            if not download_url(archive_url, dest_dir=work_dir, filename=archive_name):
+                extracted_ok = False
+                break
+            ok = _extract_lz4_tar(archive_path, TMP_DIR)
+            archive_path.unlink(missing_ok=True)
+            if not ok:
+                extracted_ok = False
+                break
+        if work_dir.exists():
+            shutil.rmtree(work_dir, ignore_errors=True)
+        if extracted_ok:
+            ok, reason, info = _verify_python_env(env_dir, require_torch=True, require_cuda_if_gpu=True)
+            if ok:
+                _write_env_ready_marker(env_dir, mode="prebuilt", info=info)
+                runtime_ready = True
+            else:
+                log_warn(f"Mirror runtime check failed ({reason}); building official uv runtime.")
+                shutil.rmtree(env_dir, ignore_errors=True)
 
-    prebuilt_ready = False
-    if extracted_ok:
-        ok, reason, info = _verify_python_env(
-            env_dir,
-            require_torch=True,
-            require_cuda_if_gpu=True,
-        )
-        if ok:
-            _write_env_ready_marker(env_dir, mode="prebuilt", info=info)
-            prebuilt_ready = True
-        else:
-            log_warn(f"Prebuilt runtime check failed ({reason}); switching to native fallback.")
-            shutil.rmtree(env_dir, ignore_errors=True)
+    if not runtime_ready:
+        torch_pkgs = tuple(spec.get("torch_packages") or ("torch", "torchvision", "torchaudio"))
+        uv_ok, _ = _install_uv_managed_env(ui, env_dir, target_version=version, torch_packages=torch_pkgs)
+        if uv_ok:
+            runtime_ready = True
 
-    if not prebuilt_ready:
+    if not runtime_ready:
         if not _install_native_venv(env_dir, target_version=version):
             log_error("Failed to provision Python runtime environment.")
             return False
@@ -597,6 +749,25 @@ def patch_installed_extensions(extensions_dir: Path) -> int:
             new = '"diffusers>=0.31.0"'
             if old in src:
                 supermerger_install.write_text(src.replace(old, new, 1), encoding="utf-8")
+                patched += 1
+        except OSError:
+            pass
+
+    # Default ADetailer-Neo to 8 tabs instead of 4 so all slots are ready immediately in Forge-Neo.
+    adetailer_neo = extensions_dir / "ADetailer-Neo" / "scripts" / "adetailer.py"
+    if adetailer_neo.is_file():
+        try:
+            src = adetailer_neo.read_text(encoding="utf-8")
+            updated = src
+            updated = updated.replace('opts.data.get("ad_max_models", 2)', 'opts.data.get("ad_max_models", 8)')
+            updated = re.sub(
+                r'("ad_max_models",\s*shared\.OptionInfo\(\s*default=)4,',
+                r"\g<1>8,",
+                updated,
+                count=1,
+            )
+            if updated != src:
+                adetailer_neo.write_text(updated, encoding="utf-8")
                 patched += 1
         except OSError:
             pass

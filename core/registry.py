@@ -6,48 +6,38 @@ from pathlib import Path
 from typing import Any
 
 TMP_DIR = Path("/tmp")
-ENV_MIRROR_BASE = "https://huggingface.co/gutris1/webui/resolve/main/env"
+PYTORCH_WHEEL_INDEX_BASE = "https://download.pytorch.org/whl"
 
 PYTHON_ENVS: dict[str, dict[str, Any]] = {
     "py310": {
-        "version": "3.10.20",
+        "version": "3.10",
         "path": TMP_DIR / "PY-310",
-        "archives": [
-            f"{ENV_MIRROR_BASE}/PY310-Torch2121-cu130-1.tar.lz4",
-            f"{ENV_MIRROR_BASE}/PY310-Torch2121-cu130-2.tar.lz4",
-        ],
+        "torch_packages": ("torch", "torchvision", "torchaudio"),
+        "archives": [],
     },
     "py311_fc": {
-        "version": "3.11.15",
+        "version": "3.11",
         "path": TMP_DIR / "CLASSIC",
-        "archives": [
-            f"{ENV_MIRROR_BASE}/FC-Torch2121-cu130-1.tar.lz4",
-            f"{ENV_MIRROR_BASE}/FC-Torch2121-cu130-2.tar.lz4",
-        ],
+        "torch_packages": ("torch", "torchvision", "torchaudio"),
+        "archives": [],
     },
     "py312_rf": {
-        "version": "3.12.13",
+        "version": "3.12",
         "path": TMP_DIR / "R-F",
-        "archives": [
-            f"{ENV_MIRROR_BASE}/RF-Torch2121-cu130-1.tar.lz4",
-            f"{ENV_MIRROR_BASE}/RF-Torch2121-cu130-2.tar.lz4",
-        ],
+        "torch_packages": ("torch", "torchvision", "torchaudio"),
+        "archives": [],
     },
     "py312_cs": {
-        "version": "3.12.13",
+        "version": "3.12",
         "path": TMP_DIR / "Comfy-Swarm",
-        "archives": [
-            f"{ENV_MIRROR_BASE}/CS-Torch2121-cu130-1.tar.lz4",
-            f"{ENV_MIRROR_BASE}/CS-Torch2121-cu130-2.tar.lz4",
-        ],
+        "torch_packages": ("torch", "torchvision", "torchaudio"),
+        "archives": [],
     },
     "py313_fn": {
-        "version": "3.13.12",
+        "version": "3.13",
         "path": TMP_DIR / "NEO",
-        "archives": [
-            f"{ENV_MIRROR_BASE}/FN-Torch2121-cu130-1.tar.lz4",
-            f"{ENV_MIRROR_BASE}/FN-Torch2121-cu130-2.tar.lz4",
-        ],
+        "torch_packages": ("torch", "torchvision", "torchaudio"),
+        "archives": [],
     },
 }
 
@@ -533,12 +523,51 @@ TUNNEL_BINARIES: dict[str, dict[str, str]] = {
     },
 }
 
-BASE_UPSCALERS: tuple[str, ...] = (
-    "https://huggingface.co/gutris1/webui/resolve/main/misc/4x-UltraSharp.pth",
-    "https://huggingface.co/gutris1/webui/resolve/main/misc/4x-AnimeSharp.pth",
-    "https://huggingface.co/gutris1/webui/resolve/main/misc/4x_NMKD-Superscale-SP_178000_G.pth",
-    "https://huggingface.co/gutris1/webui/resolve/main/misc/8x_RealESRGAN.pth",
-    "https://huggingface.co/gutris1/webui/resolve/main/misc/4x_foolhardy_Remacri.pth",
+BASE_UPSCALERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "4x-UltraSharp.pth",
+        (
+            "https://huggingface.co/Kim2091/UltraSharp/resolve/main/4x-UltraSharp.pth",
+            "https://huggingface.co/lokCX/4x-Ultrasharp/resolve/main/4x-UltraSharp.pth",
+        ),
+    ),
+    (
+        "4x-UltraSharpV2.pth",
+        ("https://huggingface.co/Kim2091/UltraSharpV2/resolve/main/4x-UltraSharpV2.pth",),
+    ),
+    (
+        "4x-AnimeSharp.pth",
+        (
+            "https://huggingface.co/Kim2091/AnimeSharp/resolve/main/4x-AnimeSharp.pth",
+            "https://huggingface.co/utnah/esrgan/resolve/main/4x-AnimeSharp.pth",
+        ),
+    ),
+    (
+        "4x_NMKD-Superscale-SP_178000_G.pth",
+        (
+            "https://huggingface.co/gemasai/4x_NMKD-Superscale-SP_178000_G/resolve/main/4x_NMKD-Superscale-SP_178000_G.pth",
+            "https://huggingface.co/uwg/upscaler/resolve/main/ESRGAN/4x_NMKD-Superscale-SP_178000_G.pth",
+        ),
+    ),
+    (
+        "4x_foolhardy_Remacri.pth",
+        (
+            "https://huggingface.co/FacehugmanIII/4x_foolhardy_Remacri/resolve/main/4x_foolhardy_Remacri.pth",
+            "https://huggingface.co/uwg/upscaler/resolve/main/ESRGAN/4x_foolhardy_Remacri.pth",
+        ),
+    ),
+    (
+        "RealESRGAN_x4plus_anime_6B.pth",
+        ("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",),
+    ),
+    (
+        "4xNomos2_hq_dat2.safetensors",
+        ("https://huggingface.co/Phips/4xNomos2_hq_dat2/resolve/main/4xNomos2_hq_dat2.safetensors",),
+    ),
+    (
+        "4x-ClearRealityV1.pth",
+        ("https://huggingface.co/Kim2091/ClearRealityV1/resolve/main/4x-ClearRealityV1.pth",),
+    ),
 )
 
 SDXL_VAE_URL = (

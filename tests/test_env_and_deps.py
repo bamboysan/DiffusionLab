@@ -21,10 +21,12 @@ from core.env import (
     _stream_extract_lz4_tar,
     _verify_python_env,
     build_webui_subprocess_env,
+    env_has_xformers,
     install_python_env,
     install_tunnel_binaries,
     is_native_python_env,
     patch_installed_extensions,
+    resolve_pytorch_index_url,
 )
 from core.logger import (
     format_transfer_progress,
@@ -77,36 +79,71 @@ class EnvAndDepsTests(unittest.TestCase):
             (env_dir / bin_sub / py_name).write_bytes(b"broken")
 
             fake_spec = {
-                "version": "3.10.20",
+                "version": "3.10",
                 "path": env_dir,
-                "archives": ["https://example.com/env-1.tar.lz4"],
+                "torch_packages": ("torch", "torchvision", "torchaudio"),
+                "archives": [],
             }
 
             def _fake_native_install(target_dir: Path, target_version: str | None = None) -> bool:
-                self.assertEqual(target_version, "3.10.20")
+                self.assertEqual(target_version, "3.10")
                 self.assertFalse((target_dir / "partial_leftover.txt").exists(), "Incomplete runtime was not cleaned")
                 target_dir.mkdir(parents=True, exist_ok=True)
-                (target_dir / ENV_READY_MARKER).write_text('{"mode": "native"}', encoding="utf-8")
+                (target_dir / ENV_READY_MARKER).write_text('{"mode": "native", "has_xformers": false}', encoding="utf-8")
                 return True
 
             with mock.patch.dict(PYTHON_ENVS, {"py310": fake_spec}), \
                  mock.patch("core.env.ensure_system_packages"), \
                  mock.patch("core.env.activate_python_env"), \
                  mock.patch("core.env._cleanup_unused_python_envs"), \
-                 mock.patch("core.env._stream_extract_lz4_tar", return_value=False), \
-                 mock.patch("core.env.download_url", return_value=True), \
-                 mock.patch("core.env._extract_lz4_tar", return_value=True), \
-                 mock.patch("core.env._verify_python_env", return_value=(False, "CUDA mismatch", {})), \
+                 mock.patch("core.env._install_uv_managed_env", return_value=(False, {})) as m_uv_fail, \
                  mock.patch("core.env._install_native_venv", side_effect=_fake_native_install) as m_native:
                 ok = install_python_env("Fooocus", native_fallback=False)
                 self.assertTrue(ok)
-                m_native.assert_called_once_with(env_dir, target_version="3.10.20")
+                m_uv_fail.assert_called_once()
+                m_native.assert_called_once_with(env_dir, target_version="3.10")
                 self.assertTrue((env_dir / ENV_READY_MARKER).exists())
 
-            # Streaming path skips download_url completely when _stream_extract_lz4_tar succeeds
+            # Default official uv managed runtime path skips archive streaming and native fallback
+            uv_env_dir = Path(tmp) / "UV_ENV"
+            uv_spec = {
+                "version": "3.13",
+                "path": uv_env_dir,
+                "torch_packages": ("torch", "torchvision", "torchaudio"),
+                "archives": [],
+            }
+
+            def _fake_uv_ok(_ui: str, target_dir: Path, **_kwargs) -> tuple[bool, dict[str, object]]:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                (target_dir / ENV_READY_MARKER).write_text(
+                    '{"mode": "uv", "python": "3.13.12", "torch": "2.14.1+cu130", "cuda": true, "has_xformers": true}',
+                    encoding="utf-8",
+                )
+                return True, {"python": "3.13.12", "torch": "2.14.1+cu130", "cuda": True, "has_xformers": True}
+
+            with mock.patch.dict(PYTHON_ENVS, {"py313_fn": uv_spec}), \
+                 mock.patch("core.env.ensure_system_packages"), \
+                 mock.patch("core.env.activate_python_env"), \
+                 mock.patch("core.env._cleanup_unused_python_envs"), \
+                 mock.patch("core.env._install_uv_managed_env", side_effect=_fake_uv_ok) as m_uv_ok, \
+                 mock.patch("core.env._install_native_venv") as m_native_unused:
+                self.assertTrue(install_python_env("Forge-Neo", native_fallback=False))
+                m_uv_ok.assert_called_once()
+                m_native_unused.assert_not_called()
+                self.assertTrue(env_has_xformers("Forge-Neo"))
+
+            # Official PyTorch CUDA index resolver maps driver versions cleanly
+            self.assertEqual(resolve_pytorch_index_url((13, 0)), ("cu130", "https://download.pytorch.org/whl/cu130"))
+            self.assertEqual(resolve_pytorch_index_url((12, 8)), ("cu128", "https://download.pytorch.org/whl/cu128"))
+            self.assertEqual(resolve_pytorch_index_url((12, 6)), ("cu126", "https://download.pytorch.org/whl/cu126"))
+            self.assertEqual(resolve_pytorch_index_url((12, 4)), ("cu124", "https://download.pytorch.org/whl/cu124"))
+            with mock.patch.dict(os.environ, {"DIFFUSIONLAB_TORCH_INDEX_URL": "https://mirror.example/cu134"}, clear=False):
+                self.assertEqual(resolve_pytorch_index_url((12, 4)), ("cu134", "https://mirror.example/cu134"))
+
+            # Optional custom mirror streaming path still works when archives are configured
             stream_env_dir = Path(tmp) / "STREAM_ENV"
             stream_spec = {
-                "version": "3.10.20",
+                "version": "3.10",
                 "path": stream_env_dir,
                 "archives": ["https://example.com/env-1.tar.lz4", "https://example.com/env-2.tar.lz4"],
             }
@@ -317,10 +354,26 @@ class EnvAndDepsTests(unittest.TestCase):
             sm_inst = ext_dir / "sd-webui-supermerger-forgeneo-anima" / "install.py"
             sm_inst.parent.mkdir(parents=True, exist_ok=True)
             sm_inst.write_text('requirements = [\n"diffusers==0.31.0",\n"scikit-learn"\n]\n', encoding="utf-8")
+            ad_neo = ext_dir / "ADetailer-Neo" / "scripts" / "adetailer.py"
+            ad_neo.parent.mkdir(parents=True, exist_ok=True)
+            ad_neo.write_text(
+                'num_models = opts.data.get("ad_max_models", 2)\n'
+                'shared.opts.add_option(\n'
+                '    "ad_max_models",\n'
+                '    shared.OptionInfo(\n'
+                '        default=4,\n'
+                '        label="Max Tabs",\n'
+                '    ),\n'
+                ')\n',
+                encoding="utf-8",
+            )
 
-            self.assertEqual(patch_installed_extensions(ext_dir), 2)
+            self.assertEqual(patch_installed_extensions(ext_dir), 3)
             self.assertIn("except ValueError: fullname = Path(path.name)", civ_lib.read_text(encoding="utf-8"))
             self.assertIn('"diffusers>=0.31.0"', sm_inst.read_text(encoding="utf-8"))
+            ad_patched = ad_neo.read_text(encoding="utf-8")
+            self.assertIn('opts.data.get("ad_max_models", 8)', ad_patched)
+            self.assertIn("default=8,", ad_patched)
             # Idempotent on second run
             self.assertEqual(patch_installed_extensions(ext_dir), 0)
 

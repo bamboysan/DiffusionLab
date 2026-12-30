@@ -23,6 +23,7 @@ if str(REPO_ROOT) not in sys.path:
 from core.drive import (
     DRIVE_MOUNT_POINT,
     SettingsSyncWatcher,
+    ensure_webui_config_defaults,
     ensure_webui_model_bridges,
     get_drive_root,
     get_settings_drive_dir,
@@ -34,6 +35,7 @@ from core.drive import (
 from core.env import (
     activate_python_env,
     build_webui_subprocess_env,
+    env_has_xformers,
     get_python_executable,
     install_tunnel_binaries,
     is_native_python_env,
@@ -426,6 +428,7 @@ def build_launch_command(
     port: int,
     allowed_paths: list[Path] | None = None,
     native_env: bool = False,
+    has_xformers: bool = True,
 ) -> str:
     spec = WEBUI_REGISTRY[ui]
     arg_parts: list[str] = []
@@ -435,7 +438,7 @@ def build_launch_command(
             arg_parts.append(spec["cpu_args"])
     elif use_default_args and spec.get("default_args"):
         default_str = str(spec["default_args"])
-        if native_env:
+        if native_env or not has_xformers:
             default_str = re.sub(r"(?<!\S)--xformers(?!\S)", "", default_str)
             default_str = re.sub(r"\s{2,}", " ", default_str).strip()
         if default_str:
@@ -526,7 +529,9 @@ def run_launch(args: argparse.Namespace) -> int:
             log_info(f"Drive synced ({linked} direct model link(s), {restored} settings item(s))")
     _ensure_webui_theme_assets(paths)
     patch_installed_extensions(paths.extensions)
-    sync_webui_version_uid(paths.webui, drive_settings_dir=get_settings_drive_dir(paths))
+    settings_drive_dir = get_settings_drive_dir(paths)
+    sync_webui_version_uid(paths.webui, drive_settings_dir=settings_drive_dir)
+    ensure_webui_config_defaults(paths, drive_settings_dir=settings_drive_dir)
 
     spec = WEBUI_REGISTRY[ui]
     python_exe = get_python_executable(ui, warn_on_fallback=True)
@@ -596,6 +601,7 @@ def run_launch(args: argparse.Namespace) -> int:
         port=port,
         allowed_paths=extra_allowed,
         native_env=native_env,
+        has_xformers=env_has_xformers(ui),
     )
 
     tunnel_mode = (args.tunnel or "auto").strip().lower()

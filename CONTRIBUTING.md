@@ -22,6 +22,8 @@ DiffusionLab/
 │   ├── launch.py          # Unified WebUI launcher with process-group cleanup & auto-restart
 │   ├── startup.py         # IPython profile startup hook
 │   └── comfy_deps.py      # Auto-cached PEP 508 ComfyUI dependency resolver
+├── assets/
+│   └── header.svg         # Self-hosted Space Grotesk orange vector wordmark
 ├── config/                # Minimal dark Gradio theme, CSS, and curated extension manifests
 ├── notebook/
 │   └── DiffusionLab_Colab.ipynb
@@ -35,7 +37,7 @@ DiffusionLab/
 ## Architecture Notes
 
 - **Single-Clone Architecture:** The notebook clones this repository once into `/content/.diffusionlab`; configs, themes, and extension manifests are read locally with zero redundant GitHub fetches.
-- **Isolated Runtimes & Native Fallback:** Prebuilt PyTorch + CUDA runtimes are streamed directly into `/tmp` with live transfer progress and verified via an actual CUDA tensor op (`torch.ones([1], device="cuda").mul(2.0).cpu()`). If the host driver or GPU kernel does not match, Setup automatically falls back to a native `uv`/venv runtime inheriting Colab's PyTorch.
+- **Isolated Official Runtimes & Native Fallback:** Each WebUI gets its own isolated Python (`3.10`–`3.13`) provisioned via `uv --managed-python` with official PyTorch CUDA wheels matching the detected host driver (`cu130` / `cu128` / `cu126` / `cu124`) and verified via an actual CUDA tensor op (`torch.ones([1], device="cuda").mul(2.0).cpu()`). Optional `DIFFUSIONLAB_TORCH_INDEX_URL` and `DIFFUSIONLAB_ENV_MIRROR` overrides are supported, with automatic fallback to a native `uv`/venv runtime inheriting Colab's PyTorch.
 - **Safe Google Drive Sync:** Large model folders use symlinks (`drive/` for hierarchical folders, flat per-file links for dropdown folders and Fooocus, `bbox`/`segm` routing for ComfyUI Impact-Pack), while persistent settings are copied atomically every 30 seconds and exclude SQLite/LiteDB databases to avoid Google Drive FUSE corruption.
 - **Emoji-Free Output & Strict Hygiene:** Code, notebook cells, and docs stay emoji-free and pass strict `ruff`, `mypy`, and `-W error::ResourceWarning` checks.
 
