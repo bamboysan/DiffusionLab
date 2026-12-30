@@ -121,6 +121,8 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertNotIn("Before you start", header)
         self.assertIn("Diffusion", header)
         self.assertIn("Lab", header)
+        self.assertIn("<font size=\"7\" color=", header)
+        self.assertNotIn("style=\"", header)
 
         models_cell = "".join(nb["cells"][2]["source"])
         self.assertIn('Save_To = "Local (Session)" # @param ["Local (Session)", "Google Drive"]', models_cell)
