@@ -140,6 +140,39 @@ class EnvAndDepsTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"DIFFUSIONLAB_TORCH_INDEX_URL": "https://mirror.example/cu134"}, clear=False):
                 self.assertEqual(resolve_pytorch_index_url((12, 4)), ("cu134", "https://mirror.example/cu134"))
 
+            # Broken uv runtime missing xFormers/mslk is automatically replaced by prebuilt runtime on re-setup
+            stale_uv_dir = Path(tmp) / "STALE_UV_NEO"
+            (stale_uv_dir / bin_sub).mkdir(parents=True, exist_ok=True)
+            (stale_uv_dir / bin_sub / py_name).write_bytes(b"py")
+            (stale_uv_dir / ENV_READY_MARKER).write_text(
+                '{"mode": "uv", "python": "3.13.18", "torch": "2.16.0+cu132", "cuda": true, "has_xformers": true}',
+                encoding="utf-8",
+            )
+            stale_spec = {
+                "version": "3.13.12",
+                "path": stale_uv_dir,
+                "archives": ["https://example.com/fn-1.tar.lz4"],
+            }
+
+            def _fake_stream_replace(_url: str, _dest: Path) -> bool:
+                (stale_uv_dir / bin_sub).mkdir(parents=True, exist_ok=True)
+                (stale_uv_dir / bin_sub / py_name).write_bytes(b"py")
+                return True
+
+            probe_results = [
+                (True, "ok", {"python": "3.13.18", "torch": "2.16.0+cu132", "cuda": True, "has_xformers": False}),
+                (True, "ok", {"python": "3.13.12", "torch": "2.12.1+cu130", "cuda": True, "has_xformers": True}),
+            ]
+            with mock.patch.dict(PYTHON_ENVS, {"py313_fn": stale_spec}), \
+                 mock.patch("core.env.ensure_system_packages"), \
+                 mock.patch("core.env.activate_python_env"), \
+                 mock.patch("core.env._cleanup_unused_python_envs"), \
+                 mock.patch("core.env._stream_extract_lz4_tar", side_effect=_fake_stream_replace) as m_reinstall, \
+                 mock.patch("core.env._verify_python_env", side_effect=probe_results):
+                self.assertTrue(install_python_env("Forge-Neo", native_fallback=False))
+                m_reinstall.assert_called_once()
+                self.assertTrue(env_has_xformers("Forge-Neo"))
+
             # Optional custom mirror streaming path still works when archives are configured
             stream_env_dir = Path(tmp) / "STREAM_ENV"
             stream_spec = {

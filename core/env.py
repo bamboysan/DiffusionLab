@@ -269,12 +269,17 @@ def _verify_python_env(
         return False, "python binary missing", {}
 
     probe_script = (
-        "import importlib.util, json, sys\n"
+        "import json, sys\n"
         "info = {'python': sys.version.split()[0], 'torch': None, 'cuda': False, 'has_xformers': False}\n"
         "try:\n"
         "    import torch\n"
         "    info['torch'] = getattr(torch, '__version__', 'unknown')\n"
-        "    info['has_xformers'] = importlib.util.find_spec('xformers') is not None\n"
+        "    try:\n"
+        "        import xformers.ops\n"
+        "        _ = xformers.ops.memory_efficient_attention\n"
+        "        info['has_xformers'] = True\n"
+        "    except Exception:\n"
+        "        info['has_xformers'] = False\n"
         "    if torch.cuda.is_available():\n"
         "        try:\n"
         "            x = torch.ones([1], device='cuda')\n"
@@ -459,7 +464,7 @@ def _install_uv_managed_env(
 
     wants_xformers = "--xformers" in str(WEBUI_REGISTRY[ui].get("default_args", ""))
     if wants_xformers and cuda_tag != "cpu":
-        log_info(f"Checking xFormers wheel ({cuda_tag})...")
+        log_info(f"Checking xFormers + mslk wheel ({cuda_tag})...")
         xf_proc = subprocess.run(
             [
                 "uv",
@@ -467,17 +472,26 @@ def _install_uv_managed_env(
                 "install",
                 "--python",
                 str(py_bin),
-                "--no-deps",
                 "--index-url",
                 index_url,
+                "--extra-index-url",
+                "https://pypi.org/simple",
                 "xformers",
+                "mslk",
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
         )
         if xf_proc.returncode != 0:
-            log_info("No matching xFormers wheel for this CUDA/PyTorch build; WebUI will use native PyTorch SDPA.")
+            # Uninstall partial xformers without mslk so WebUI uses PyTorch SDPA cleanly
+            subprocess.run(
+                ["uv", "pip", "uninstall", "--python", str(py_bin), "xformers"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            log_info("No matching xFormers+mslk wheel for this CUDA/PyTorch build; WebUI will use native PyTorch SDPA.")
 
     ok, reason, info = _verify_python_env(env_dir, require_torch=True, require_cuda_if_gpu=True)
     if not ok:
@@ -490,20 +504,36 @@ def _install_uv_managed_env(
 
 
 def install_python_env(ui: str, native_fallback: bool = False) -> bool:
-    """Install isolated Python + official PyTorch environment (with optional custom mirror & native fallback)."""
+    """Install fast prebuilt Python/PyTorch runtime with automatic official uv and native venv fallbacks."""
     env_key = WEBUI_REGISTRY[ui]["python_env"]
     spec = PYTHON_ENVS[env_key]
     env_dir: Path = Path(spec["path"])
     version: str = spec["version"]
     marker = env_dir / ENV_READY_MARKER
+    wants_xformers = "--xformers" in str(WEBUI_REGISTRY[ui].get("default_args", ""))
+
+    custom_mirror = os.environ.get("DIFFUSIONLAB_ENV_MIRROR", "").strip().rstrip("/")
+    raw_archives: list[str] = list(spec.get("archives") or [])
+    if custom_mirror and raw_archives:
+        archives = [f"{custom_mirror}/{Path(url).name}" for url in raw_archives]
+    else:
+        archives = [url for url in raw_archives if url.startswith(("http://", "https://"))]
 
     if _env_python_bin(env_dir).exists() and marker.exists():
-        ok, reason, _ = _verify_python_env(env_dir, require_torch=False, require_cuda_if_gpu=False)
-        if ok:
+        existing_mode = ""
+        try:
+            existing_mode = str(json.loads(marker.read_text(encoding="utf-8")).get("mode", "")).lower()
+        except Exception:
+            existing_mode = ""
+        ok, reason, probed = _verify_python_env(env_dir, require_torch=False, require_cuda_if_gpu=False)
+        stale_uv_upgrade = bool(archives) and not native_fallback and existing_mode == "uv" and wants_xformers and not probed.get("has_xformers")
+        if ok and not stale_uv_upgrade:
+            _write_env_ready_marker(env_dir, mode=existing_mode or "prebuilt", info=probed)
             log_ok(f"Python {version} environment ready ({env_dir})")
             activate_python_env(ui)
             return True
-        log_warn(f"Existing runtime at {env_dir} failed verification ({reason}); reinstalling.")
+        detail = "xFormers/mslk incomplete in previous uv runtime" if stale_uv_upgrade else reason
+        log_warn(f"Existing runtime at {env_dir} failed verification ({detail}); reinstalling.")
         shutil.rmtree(env_dir, ignore_errors=True)
     elif env_dir.exists():
         log_warn(f"Removing incomplete runtime at {env_dir} from an interrupted install")
@@ -521,16 +551,6 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
     log_info(f"Installing Python {version} runtime for {ui}")
     _cleanup_unused_python_envs(env_dir)
     TMP_DIR.mkdir(parents=True, exist_ok=True)
-
-    custom_mirror = os.environ.get("DIFFUSIONLAB_ENV_MIRROR", "").strip().rstrip("/")
-    raw_archives: list[str] = list(spec.get("archives") or [])
-    if custom_mirror and raw_archives:
-        archives = [
-            url if url.startswith(("http://", "https://")) else f"{custom_mirror}/{url.lstrip('/')}"
-            for url in raw_archives
-        ]
-    else:
-        archives = [url for url in raw_archives if url.startswith(("http://", "https://"))]
 
     runtime_ready = False
     if archives:
@@ -558,12 +578,13 @@ def install_python_env(ui: str, native_fallback: bool = False) -> bool:
                 _write_env_ready_marker(env_dir, mode="prebuilt", info=info)
                 runtime_ready = True
             else:
-                log_warn(f"Mirror runtime check failed ({reason}); building official uv runtime.")
+                log_warn(f"Prebuilt runtime check failed ({reason}); building official uv runtime.")
                 shutil.rmtree(env_dir, ignore_errors=True)
 
     if not runtime_ready:
         torch_pkgs = tuple(spec.get("torch_packages") or ("torch", "torchvision", "torchaudio"))
-        uv_ok, _ = _install_uv_managed_env(ui, env_dir, target_version=version, torch_packages=torch_pkgs)
+        uv_ver = ".".join(version.split(".")[:2])
+        uv_ok, _ = _install_uv_managed_env(ui, env_dir, target_version=uv_ver, torch_packages=torch_pkgs)
         if uv_ok:
             runtime_ready = True
 

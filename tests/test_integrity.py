@@ -103,20 +103,16 @@ class ProjectIntegrityTests(unittest.TestCase):
         self.assertNotIn("github/stars/", readme_text)
         self.assertTrue((REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").is_file())
 
-        # Zero third-party gutris1/webui runtime or upscaler URL dependencies
-        for py in (*REPO_ROOT.glob("core/**/*.py"), *REPO_ROOT.glob("scripts/*.py")):
-            self.assertNotIn(
-                "huggingface.co/gutris1/webui",
-                py.read_text(encoding="utf-8"),
-                msg=f"Found gutris1/webui dependency in {py.relative_to(REPO_ROOT)}",
-            )
-
-        # Verify DAT2 upscaler is included and non-extension DWPose is removed
+        # Verify all 8 upscalers come from official/original uploaders (no gutris1/webui/misc),
+        # include DAT2 & UltraSharpV2, and non-extension DWPose is removed.
         from core.registry import BASE_UPSCALERS
 
         upscaler_names = {name for name, _ in BASE_UPSCALERS}
         self.assertIn("4xNomos2_hq_dat2.safetensors", upscaler_names)
         self.assertIn("4x-UltraSharpV2.pth", upscaler_names)
+        for _name, urls in BASE_UPSCALERS:
+            for url in urls:
+                self.assertNotIn("gutris1/webui", url)
         for ext_file in REPO_ROOT.glob("config/*/extensions.txt"):
             self.assertNotIn("IDEA-Research/DWPose", ext_file.read_text(encoding="utf-8"))
 

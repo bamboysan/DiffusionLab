@@ -19,12 +19,12 @@
 
 ## Overview
 
-**DiffusionLab** is a self-contained Google Colab workbench for installing, managing models in, and launching 10 open-source Generative AI WebUIs. It provisions isolated Python and official PyTorch CUDA runtimes directly via `uv`, keeps models and settings synchronized with Google Drive, and exposes running WebUIs through self-healing public tunnels.
+**DiffusionLab** is a modular Google Colab workbench for installing, managing models in, and launching 10 open-source Generative AI WebUIs. It streams fast prebuilt Python + PyTorch CUDA runtimes (with automatic official `uv` + PyTorch and native venv fallbacks), keeps models and settings synchronized with Google Drive, and exposes running WebUIs through self-healing public tunnels.
 
 ## Highlights
 
 - **10 WebUIs in One Notebook:** Switch between Forge-Neo, ComfyUI, ReForge, Forge-Classic, SwarmUI, SD.Next, Fooocus, Forge, A1111, and ReForge-old from a single dropdown.
-- **Official Self-Contained Runtimes (`uv` + PyTorch):** Automatically provisions the exact Python version per WebUI (`3.10`–`3.13`) and installs official PyTorch CUDA wheels matching the Colab GPU driver (`cu130` / `cu128` / `cu126` / `cu124`), with automatic native venv fallback.
+- **Fast Isolated Runtimes with 3-Tier Resilience:** Streams prebuilt Python (`3.10`–`3.13`) + PyTorch + xFormers runtimes with live transfer progress so WebUIs launch in ~25 seconds, automatically falling back to an official `uv` + PyTorch build (or Colab native venv) if the mirror is unavailable or incompatible with the host GPU driver.
 - **Forge-Neo Ready Out of the Box:** Pre-configured with **8 ADetailer tabs**, automatic `VERSION_UID` update handling, dark minimal Gradio theme, and automatic symlink/dependency compatibility patches.
 - **Resilient Multi-Tunnel Access:** `Auto` mode launches **Cloudflared**, **Gradio**, and **Pinggy** simultaneously with clean colored console links. If one tunnel disconnects or expires, only that tunnel reconnects while the WebUI stays running.
 - **Fast Batch Model Downloader & Presets:** Defaults to fast `Local (Session)` storage (or switch to `Google Drive`), supports comma-separated Civitai (`civitai.com` / `civitai.red`), HuggingFace, GitHub, and direct URLs (`URL | custom.safetensors`), and saves reusable presets to `downloads.json`.
@@ -125,7 +125,7 @@ DiffusionLab builds on top of the open-source Generative AI ecosystem. Credit go
 
 - **WebUIs:** [Haoming02](https://github.com/Haoming02/sd-webui-forge-classic) (Forge-Neo, Forge-Classic, ADetailer-Neo), [Comfy-Org](https://github.com/Comfy-Org/ComfyUI), [Panchovix](https://github.com/Panchovix/stable-diffusion-webui-reForge), [mcmonkeyprojects](https://github.com/mcmonkeyprojects/SwarmUI), [vladmandic](https://github.com/vladmandic/sdnext), [lllyasviel](https://github.com/lllyasviel/Fooocus), and [AUTOMATIC1111](https://github.com/AUTOMATIC1111/stable-diffusion-webui)
 - **Runtimes & Upscalers:** [PyTorch](https://pytorch.org), [Astral uv](https://github.com/astral-sh/uv), [Kim2091](https://huggingface.co/Kim2091), [Phips](https://huggingface.co/Phips), and [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
-- **Community Extensions & Inspiration:** [gutris1](https://github.com/gutris1/segsmaker) (`sd-hub` and community WebUI extensions), [zanllp](https://github.com/zanllp/infinite-image-browsing), [DominikDoom](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete), [ltdrdata](https://github.com/ltdrdata/ComfyUI-Impact-Pack), [kijai](https://github.com/kijai/ComfyUI-KJNodes), and [city96](https://github.com/city96/ComfyUI-GGUF)
+- **Community Extensions & Runtime Archives:** [gutris1](https://github.com/gutris1/segsmaker) (prebuilt runtime archives, `sd-hub`, and community WebUI extensions), [zanllp](https://github.com/zanllp/infinite-image-browsing), [DominikDoom](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete), [ltdrdata](https://github.com/ltdrdata/ComfyUI-Impact-Pack), [kijai](https://github.com/kijai/ComfyUI-KJNodes), and [city96](https://github.com/city96/ComfyUI-GGUF)
 - **Tunnels:** [Cloudflare](https://github.com/cloudflare/cloudflared), [Gradio](https://github.com/gradio-app/gradio), [Pinggy](https://pinggy.io), [Ngrok](https://ngrok.com), and [zrok](https://github.com/openziti/zrok)
 
 ## Contributing

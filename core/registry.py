@@ -6,38 +6,54 @@ from pathlib import Path
 from typing import Any
 
 TMP_DIR = Path("/tmp")
+ENV_MIRROR_BASE = "https://huggingface.co/gutris1/webui/resolve/main/env"
 PYTORCH_WHEEL_INDEX_BASE = "https://download.pytorch.org/whl"
 
 PYTHON_ENVS: dict[str, dict[str, Any]] = {
     "py310": {
-        "version": "3.10",
+        "version": "3.10.20",
         "path": TMP_DIR / "PY-310",
         "torch_packages": ("torch", "torchvision", "torchaudio"),
-        "archives": [],
+        "archives": [
+            f"{ENV_MIRROR_BASE}/PY310-Torch2121-cu130-1.tar.lz4",
+            f"{ENV_MIRROR_BASE}/PY310-Torch2121-cu130-2.tar.lz4",
+        ],
     },
     "py311_fc": {
-        "version": "3.11",
+        "version": "3.11.15",
         "path": TMP_DIR / "CLASSIC",
         "torch_packages": ("torch", "torchvision", "torchaudio"),
-        "archives": [],
+        "archives": [
+            f"{ENV_MIRROR_BASE}/FC-Torch2121-cu130-1.tar.lz4",
+            f"{ENV_MIRROR_BASE}/FC-Torch2121-cu130-2.tar.lz4",
+        ],
     },
     "py312_rf": {
-        "version": "3.12",
+        "version": "3.12.13",
         "path": TMP_DIR / "R-F",
         "torch_packages": ("torch", "torchvision", "torchaudio"),
-        "archives": [],
+        "archives": [
+            f"{ENV_MIRROR_BASE}/RF-Torch2121-cu130-1.tar.lz4",
+            f"{ENV_MIRROR_BASE}/RF-Torch2121-cu130-2.tar.lz4",
+        ],
     },
     "py312_cs": {
-        "version": "3.12",
+        "version": "3.12.13",
         "path": TMP_DIR / "Comfy-Swarm",
         "torch_packages": ("torch", "torchvision", "torchaudio"),
-        "archives": [],
+        "archives": [
+            f"{ENV_MIRROR_BASE}/CS-Torch2121-cu130-1.tar.lz4",
+            f"{ENV_MIRROR_BASE}/CS-Torch2121-cu130-2.tar.lz4",
+        ],
     },
     "py313_fn": {
-        "version": "3.13",
+        "version": "3.13.12",
         "path": TMP_DIR / "NEO",
         "torch_packages": ("torch", "torchvision", "torchaudio"),
-        "archives": [],
+        "archives": [
+            f"{ENV_MIRROR_BASE}/FN-Torch2121-cu130-1.tar.lz4",
+            f"{ENV_MIRROR_BASE}/FN-Torch2121-cu130-2.tar.lz4",
+        ],
     },
 }
 
